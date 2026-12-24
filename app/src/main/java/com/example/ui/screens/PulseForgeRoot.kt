@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Layers
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.ViewTimeline
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Layers
@@ -102,6 +104,7 @@ private val studioNavItems = listOf(
     NavItem(StudioDestination.LIBRARY, R.string.nav_library, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic, "nav_library"),
     NavItem(StudioDestination.AI, R.string.nav_ai, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
     NavItem(StudioDestination.PATTERNS, R.string.nav_patterns, Icons.Filled.Layers, Icons.Outlined.Layers, "nav_patterns"),
+    NavItem(StudioDestination.EXPORT_MIDI, R.string.nav_export, Icons.Filled.FileDownload, Icons.Outlined.FileDownload, "nav_export"),
     NavItem(StudioDestination.DIAGNOSTIC, R.string.nav_diagnostic, Icons.Filled.Speed, Icons.Outlined.Speed, "nav_diagnostic"),
 )
 
@@ -114,6 +117,8 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
     val micPeak by viewModel.micPeakLevel.collectAsStateWithLifecycle()
     val micDurationSec by viewModel.micDurationSec.collectAsStateWithLifecycle()
     val localRuntimeState by viewModel.localRuntimeState.collectAsStateWithLifecycle()
+    val geminiStreamingPreview by viewModel.geminiStreamingPreview.collectAsStateWithLifecycle()
+    val midiState by viewModel.midiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -457,6 +462,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 canUndo = ui.canUndo,
                                 deviceCapability = ui.deviceAiCapability,
                                 runtimeState = localRuntimeState,
+                                geminiStreamingPreview = geminiStreamingPreview,
                                 localBackendChoice = com.example.ai.LocalBackendChoice.fromId(ui.settings.localBackendId),
                                 installedModels = ui.installedLocalModels,
                                 localModelsDiskMb = ui.localModelsDiskMb,
@@ -516,6 +522,23 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onLoadProject = viewModel::loadProject,
                                 onRenameCurrentProject = viewModel::renameCurrentProject,
                                 onDeleteProject = viewModel::deleteProject,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.EXPORT_MIDI -> ExportMidiScreen(
+                                projectName = ui.project.name,
+                                isExporting = ui.isExporting,
+                                exportProgress = ui.exportProgress,
+                                lastExportSummary = ui.lastExportSummary,
+                                midiState = midiState,
+                                onExportWav = viewModel::exportProjectToWav,
+                                onExportMidi = viewModel::exportProjectToMidi,
+                                onImportMidi = viewModel::importMidiFromUri,
+                                onExportJson = viewModel::exportProjectToJson,
+                                onImportJson = viewModel::importProjectFromJson,
+                                onRefreshMidi = viewModel::refreshMidiDevices,
+                                onConnectMidi = viewModel::connectMidiDevice,
+                                onDisconnectMidi = viewModel::disconnectMidiDevice,
+                                onSelectMidiTarget = viewModel::setMidiTarget,
                                 modifier = Modifier.weight(1f),
                             )
                             StudioDestination.DIAGNOSTIC -> DiagnosticScreen(

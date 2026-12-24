@@ -8,14 +8,15 @@ import com.example.music.MusicalScale
 import com.example.sequencer.DrumKitType
 
 enum class AiProviderType(val id: String, val label: String, val headerHint: String) {
+    FIREBASE_GEMINI("firebase_gemini", "Gemini (Firebase IA)", "Intégré · App Check · sans clé API"),
+    LOCAL_RUNTIME("local_file", "LLM local (LiteRT-LM CPU/GPU)", "Inférence embarquée sur l'appareil"),
+    LAN_SERVER("lan", "Serveur LAN (Ollama / LM Studio)", "Réseau local privé (sans clé cloud)"),
     GEMINI_COMPAT("gemini", "Google Gemini (BYOK)", "En-tête x-goog-api-key"),
     OPENAI_COMPAT("openai", "Compatible OpenAI (BYOK)", "En-tête Authorization: Bearer"),
-    LAN_SERVER("lan", "Serveur LAN (Ollama / LM Studio)", "Réseau local privé (sans clé cloud)"),
-    LOCAL_RUNTIME("local_file", "LLM local (LiteRT-LM CPU/GPU)", "Inférence embarquée sur l'appareil"),
     OFFLINE_ONLY("offline", "Local hors ligne uniquement", "Aucune requête réseau");
 
     companion object {
-        fun fromId(id: String): AiProviderType = entries.firstOrNull { it.id == id } ?: OFFLINE_ONLY
+        fun fromId(id: String): AiProviderType = entries.firstOrNull { it.id == id } ?: FIREBASE_GEMINI
     }
 }
 
@@ -134,6 +135,7 @@ data class AiPlanResult(
     val usedFallback: Boolean,
     val fallbackReason: String? = null,
     val inferenceLatencyMs: Long? = null,
+    val errorMessage: String? = null,
 )
 
 data class AiHistoryItem(

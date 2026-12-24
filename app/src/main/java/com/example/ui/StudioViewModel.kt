@@ -39,9 +39,19 @@ import com.example.data.ProjectRepository
 import com.example.data.ProjectSummary
 import com.example.data.SettingsStore
 import com.example.data.StudioSettings
+import com.example.export.ExportScope
+import com.example.export.ExportStem
+import com.example.export.MidiFileCodec
+import com.example.export.ProjectJsonCodec
+import com.example.export.WavBitDepth
+import com.example.export.WavEncoder
 import com.example.live.LivePerformanceFx
 import com.example.live.LiveScene
 import com.example.live.LiveSceneController
+import com.example.midi.AndroidMidiController
+import com.example.midi.MidiControllerState
+import com.example.midi.MidiTargetInstrument
+import com.example.midi.ParsedMidiEvent
 import com.example.library.AndroidAudioDecoder
 import com.example.library.AudioSampleProcessor
 import com.example.library.CreditItem
@@ -113,6 +123,7 @@ enum class StudioDestination {
     LIBRARY,
     AI,
     PATTERNS,
+    EXPORT_MIDI,
     DIAGNOSTIC,
 }
 
@@ -167,6 +178,9 @@ data class StudioUiState(
     val activeStyleId: String? = null,
     val activeLiveSceneIndex: Int? = null,
     val activePerformanceFxId: String? = null,
+    val isExporting: Boolean = false,
+    val exportProgress: Float = 0f,
+    val lastExportSummary: String? = null,
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -177,15 +191,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val apiKeyVault: ApiKeyVault = app.apiKeyVault
     private val localModelStore: LocalModelStore = app.localModelStore
     private val localLlmEngine: LocalLlmEngine = app.localLlmEngine
+    private val firebaseGeminiEngine = app.firebaseGeminiEngine
     private val aiEngine: AiEngine = app.aiEngine
     private val settingsStore: SettingsStore = app.settingsStore
     private val micRecorder = MicRecorder(audioEngine.currentSampleRate)
     private val undoRedo = UndoRedoManager()
+    private val midiController = AndroidMidiController(application) { event, target ->
+        handleIncomingMidiEvent(event, target)
+    }
 
     val isMicRecording: StateFlow<Boolean> = micRecorder.isRecording
     val micPeakLevel: StateFlow<Float> = micRecorder.peakLevel
     val micDurationSec: StateFlow<Float> = micRecorder.durationSec
     val localRuntimeState: StateFlow<LocalRuntimeState> = localLlmEngine.runtimeState
+    val geminiStreamingPreview: StateFlow<String> = firebaseGeminiEngine.streamingPreview
+    val midiState: StateFlow<MidiControllerState> = midiController.state
 
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
@@ -198,6 +218,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val tapTimestamps = mutableListOf<Long>()
     private var autoSaveJob: Job? = null
     private var transferJob: Job? = null
+    private var aiGenerationJob: Job? = null
     private var lastAdvanceSeen = 0L
     private var lastAutoStepSeen = -1
     private var songRepeatCounter = 0
@@ -1708,7 +1729,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelAiGeneration() {
+        aiGenerationJob?.cancel()
+        aiGenerationJob = null
         localLlmEngine.cancelGeneration()
+        _uiState.update { it.copy(isAiBusy = false) }
     }
 
     fun sendAiPrompt(prompt: String) {
@@ -1726,15 +1750,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             patternLengthSteps = proj.activePattern?.safeLength ?: 16,
         )
         val cfg = currentAiConfig()
-        _uiState.update { it.copy(isAiBusy = true) }
-        viewModelScope.launch {
-            val result = aiEngine.generatePlan(clean, ctx, cfg)
-            _uiState.update {
-                it.copy(
-                    isAiBusy = false,
-                    pendingAiPlan = result,
-                    pendingAiPrompt = clean,
-                )
+        aiGenerationJob?.cancel()
+        _uiState.update { it.copy(isAiBusy = true, pendingAiPlan = null) }
+        aiGenerationJob = viewModelScope.launch {
+            try {
+                val result = aiEngine.generatePlan(clean, ctx, cfg)
+                _uiState.update {
+                    it.copy(
+                        isAiBusy = false,
+                        pendingAiPlan = result,
+                        pendingAiPrompt = clean,
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(isAiBusy = false) }
+                throw e
             }
         }
     }
@@ -1804,7 +1834,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         viewModelScope.launch {
             settingsStore.setAiConfig(provider.id, endpointUrl, modelId, autoFallback)
-            val mask = if (provider == AiProviderType.OFFLINE_ONLY) null else apiKeyVault.maskedPreview(provider.id)
+            val mask = if (provider == AiProviderType.GEMINI_COMPAT || provider == AiProviderType.OPENAI_COMPAT) {
+                apiKeyVault.maskedPreview(provider.id)
+            } else null
             _uiState.update { it.copy(aiMaskedKey = mask) }
             _messages.tryEmit("Configuration IA enregistrée.")
         }
@@ -1932,8 +1964,197 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ---- Phase 7 : Exports Audio WAV, MIDI (.mid), Projet JSON & MIDI temps réel ----
+
+    private fun handleIncomingMidiEvent(event: ParsedMidiEvent, target: MidiTargetInstrument) {
+        when (event) {
+            is ParsedMidiEvent.NoteOn -> {
+                val vel = (event.velocity / 127f).coerceIn(0.1f, 1f)
+                when {
+                    event.channel == 9 || target == MidiTargetInstrument.DRUMS -> {
+                        val gmIdx = MidiFileCodec.GM_DRUM_MAP.indexOf(event.note)
+                        val padIdx = if (gmIdx >= 0) gmIdx else (event.note % 16)
+                        audioEngine.triggerPad(padIdx, vel)
+                    }
+                    target == MidiTargetInstrument.BASS -> {
+                        audioEngine.bassNoteOn(event.note.coerceIn(24, 64), 0f, vel, vel > 0.85f, false)
+                    }
+                    target == MidiTargetInstrument.SYNTH -> {
+                        audioEngine.synthNoteOn(event.note.coerceIn(24, 96), 0f, vel)
+                    }
+                }
+            }
+            is ParsedMidiEvent.NoteOff -> {
+                when (target) {
+                    MidiTargetInstrument.BASS -> audioEngine.bassNoteOff()
+                    MidiTargetInstrument.SYNTH -> audioEngine.synthNoteOff(event.note.coerceIn(24, 96))
+                    MidiTargetInstrument.DRUMS -> Unit
+                }
+            }
+            is ParsedMidiEvent.ControlChange -> {
+                val norm = (event.value / 127f).coerceIn(0f, 1f)
+                when (event.controller) {
+                    1 -> setMacroValue(2, norm)  // Mod wheel → Filtre Synth
+                    74 -> setMacroValue(0, norm) // Cutoff CC74 → Filtre Basse
+                    71 -> setMacroValue(1, norm) // CC71 → Drive Basse
+                }
+            }
+            ParsedMidiEvent.TransportStart -> audioEngine.setPlaying(true, withCountIn = false)
+            ParsedMidiEvent.TransportStop -> audioEngine.stopAndReset()
+        }
+    }
+
+    fun refreshMidiDevices() = midiController.refreshDevices()
+    fun connectMidiDevice(deviceId: Int) = midiController.connect(deviceId)
+    fun disconnectMidiDevice() = midiController.disconnect()
+    fun setMidiTarget(target: MidiTargetInstrument) = midiController.setTarget(target)
+
+    fun exportProjectToWav(
+        uri: Uri,
+        bitDepth: WavBitDepth,
+        stem: ExportStem,
+        scope: ExportScope,
+        repeatCount: Int,
+    ) {
+        val snapshot = _uiState.value.project
+        _uiState.update { it.copy(isExporting = true, exportProgress = 0f, lastExportSummary = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                app.contentResolver.openOutputStream(uri)?.use { out ->
+                    WavEncoder.renderProjectToWav(
+                        project = snapshot,
+                        output = out,
+                        sampleRate = audioEngine.currentSampleRate,
+                        bitDepth = bitDepth,
+                        stem = stem,
+                        scope = scope,
+                        repeatCount = repeatCount,
+                        onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p) } },
+                    )
+                } ?: error("Impossible d'ouvrir le fichier de destination.")
+            }.onSuccess { res ->
+                val kb = (res.bytesWritten / 1024L).coerceAtLeast(1L)
+                val durStr = String.format(java.util.Locale.FRANCE, "%.1f s", res.durationSec)
+                val summary = "WAV exporté (${stem.label} · ${bitDepth.bits}-bit) : $durStr, $kb Ko."
+                _uiState.update { it.copy(isExporting = false, exportProgress = 1f, lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                val msg = "Échec export WAV : ${err.localizedMessage ?: "erreur d'écriture"}"
+                _uiState.update { it.copy(isExporting = false, lastExportSummary = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun exportProjectToMidi(uri: Uri) {
+        val snapshot = _uiState.value.project
+        _uiState.update { it.copy(isExporting = true, exportProgress = 0.2f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bytes = MidiFileCodec.encodeProject(snapshot)
+                require(bytes.isNotEmpty()) { "Aucun pattern actif à exporter." }
+                app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: error("Impossible d'ouvrir le fichier MIDI.")
+                bytes.size
+            }.onSuccess { size ->
+                val summary = "MIDI exporté (${size} octets, 4 pistes : Meta, Batterie, Basse, Synthé)."
+                _uiState.update { it.copy(isExporting = false, exportProgress = 1f, lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                val msg = "Échec export MIDI : ${err.localizedMessage ?: "erreur"}"
+                _uiState.update { it.copy(isExporting = false, lastExportSummary = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun importMidiFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Impossible de lire le fichier MIDI.")
+                MidiFileCodec.parseMidi(bytes, _uiState.value.project.bassParams.rootNote).getOrThrow()
+            }.onSuccess { score ->
+                commitProjectChange("Import MIDI (${score.totalEvents} notes)") { proj ->
+                    val pat = proj.activePattern ?: return@commitProjectChange proj
+                    val tracks = pat.tracks.toMutableList()
+                    if (score.drumHits.isNotEmpty()) {
+                        score.drumHits.forEach { (padIdx, stepIdx, vel) ->
+                            if (padIdx in tracks.indices && stepIdx in 0 until tracks[padIdx].steps.size) {
+                                val steps = tracks[padIdx].steps.toMutableList()
+                                steps[stepIdx] = steps[stepIdx].copy(active = true, velocity = vel)
+                                tracks[padIdx] = tracks[padIdx].copy(steps = steps)
+                            }
+                        }
+                    }
+                    val updatedPat = pat.copy(tracks = tracks)
+                    val newBass = if (score.bassHits.isNotEmpty()) {
+                        val bSteps = proj.bassPattern.steps.toMutableList()
+                        score.bassHits.forEach { b -> if (b.index in bSteps.indices) bSteps[b.index] = b }
+                        proj.bassPattern.copy(steps = bSteps)
+                    } else proj.bassPattern
+                    val newSynth = if (score.synthHits.isNotEmpty()) {
+                        val sSteps = proj.synthPattern.steps.toMutableList()
+                        score.synthHits.forEach { s -> if (s.index in sSteps.indices) sSteps[s.index] = s }
+                        proj.synthPattern.copy(steps = sSteps)
+                    } else proj.synthPattern
+                    proj.copy(
+                        bpm = score.bpm ?: proj.bpm,
+                        patterns = proj.patterns.map { if (it.id == updatedPat.id) updatedPat else it },
+                        bassPattern = newBass,
+                        synthPattern = newSynth,
+                    )
+                }
+                val summary = "MIDI importé : ${score.totalEvents} note(s)" + (score.bpm?.let { " · $it BPM" } ?: "") + "."
+                _uiState.update { it.copy(lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                _messages.tryEmit("Échec import MIDI : ${err.localizedMessage ?: "fichier invalide"}")
+            }
+        }
+    }
+
+    fun exportProjectToJson(uri: Uri) {
+        val snapshot = _uiState.value.project
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val json = ProjectJsonCodec.encode(snapshot)
+                app.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    ?: error("Impossible d'ouvrir le fichier JSON.")
+                json.length
+            }.onSuccess { len ->
+                val summary = "Projet JSON sauvegardé (${(len / 1024).coerceAtLeast(1)} Ko, sans aucune clé API)."
+                _uiState.update { it.copy(lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                _messages.tryEmit("Échec export JSON : ${err.localizedMessage ?: "erreur"}")
+            }
+        }
+    }
+
+    fun importProjectFromJson(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val text = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: error("Impossible de lire le fichier JSON.")
+                ProjectJsonCodec.decode(text).getOrThrow()
+            }.onSuccess { imported ->
+                repository.saveProject(imported)
+                syncUndoState(imported)
+                applyProjectToEngine(imported, reloadKit = true)
+                val summary = "Projet « ${imported.name} » importé (${imported.bpm} BPM, ${imported.patterns.size} pattern(s))."
+                _uiState.update { it.copy(lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                _messages.tryEmit("Échec import JSON : ${err.localizedMessage ?: "fichier invalide"}")
+            }
+        }
+    }
+
     override fun onCleared() {
+        aiGenerationJob?.cancel()
         transferJob?.cancel()
+        midiController.release()
         micRecorder.release()
         super.onCleared()
     }

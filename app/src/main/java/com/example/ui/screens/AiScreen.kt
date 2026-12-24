@@ -93,6 +93,7 @@ fun AiScreen(
     canUndo: Boolean,
     deviceCapability: DeviceAiCapability?,
     runtimeState: LocalRuntimeState,
+    geminiStreamingPreview: String = "",
     localBackendChoice: LocalBackendChoice,
     installedModels: List<InstalledLocalModel>,
     localModelsDiskMb: Long,
@@ -218,6 +219,7 @@ fun AiScreen(
                                         color = tokens.textPrimary,
                                     )
                                     val statusText = when (config.provider) {
+                                        AiProviderType.FIREBASE_GEMINI -> "Gemini 4 Hydrogen + bascule 3.5 Flash-Lite · App Check (sans clé)"
                                         AiProviderType.OFFLINE_ONLY -> "Compositeur local instantané (zéro réseau)"
                                         AiProviderType.LOCAL_RUNTIME -> if (runtimeState.isReady) {
                                             "Modèle chargé (${runtimeState.activeBackend}) : ${runtimeState.loadedModelName}"
@@ -324,7 +326,7 @@ fun AiScreen(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Composer la partition")
                                 }
-                                if (runtimeState.isGenerating) {
+                                if (isBusy || runtimeState.isGenerating) {
                                     OutlinedButton(onClick = onCancelGeneration) {
                                         Icon(Icons.Filled.Stop, contentDescription = "Arrêter", tint = tokens.accentDanger, modifier = Modifier.size(18.dp))
                                     }
@@ -344,14 +346,15 @@ fun AiScreen(
                                     modifier = Modifier.fillMaxWidth().height(3.dp),
                                 )
                             }
-                            if (runtimeState.isGenerating && runtimeState.streamingPreview.isNotBlank()) {
+                            val livePreview = geminiStreamingPreview.ifBlank { runtimeState.streamingPreview }
+                            if ((isBusy || runtimeState.isGenerating) && livePreview.isNotBlank()) {
                                 Surface(
                                     color = tokens.surface,
                                     shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier.fillMaxWidth().border(1.dp, tokens.accentSecondary.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
                                 ) {
                                     Text(
-                                        text = runtimeState.streamingPreview,
+                                        text = livePreview,
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                         color = tokens.accentSecondary,
                                         maxLines = 5,
@@ -502,20 +505,27 @@ private fun PendingPlanCard(
         plan.actions.filterIsInstance<AiAction.SetSynthStep>().filter { it.active }.map { it.stepIndex % 16 }.toSet()
     }
 
+    val hasError = !plan.errorMessage.isNullOrBlank()
+    val accent = when {
+        hasError -> tokens.accentDanger
+        plan.usedFallback -> tokens.accentWarning
+        else -> tokens.accentSuccess
+    }
+
     Surface(
         color = tokens.surfaceElevated,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, if (plan.usedFallback) tokens.accentWarning else tokens.accentSuccess, RoundedCornerShape(14.dp))
+            .border(1.dp, accent, RoundedCornerShape(14.dp))
             .testTag("ai_pending_plan_card"),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(
-                    if (plan.usedFallback) Icons.Filled.Warning else Icons.Filled.Check,
+                    if (hasError || plan.usedFallback) Icons.Filled.Warning else Icons.Filled.Check,
                     contentDescription = null,
-                    tint = if (plan.usedFallback) tokens.accentWarning else tokens.accentSuccess,
+                    tint = accent,
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
@@ -523,10 +533,16 @@ private fun PendingPlanCard(
                         if (ms >= 1000L) String.format(java.util.Locale.FRANCE, " · %.1f s", ms / 1000.0) else " · $ms ms"
                     } ?: ""),
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (plan.usedFallback) tokens.accentWarning else tokens.accentSuccess,
+                    color = accent,
                 )
             }
-            if (!plan.fallbackReason.isNullOrBlank()) {
+            if (hasError) {
+                Text(
+                    text = plan.errorMessage.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.accentDanger,
+                )
+            } else if (!plan.fallbackReason.isNullOrBlank()) {
                 Text(
                     text = "Fallback local activé : ${plan.fallbackReason}",
                     style = MaterialTheme.typography.labelSmall,
@@ -544,40 +560,44 @@ private fun PendingPlanCard(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                plan.actions.take(8).forEach { act ->
-                    Text("• ${act.label}", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                }
-                if (plan.actions.size > 8) {
-                    Text("… +${plan.actions.size - 8} autre(s) action(s)", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
-                }
-                if (plan.rejectedCount > 0) {
-                    Text(
-                        "${plan.rejectedCount} action(s) invalide(s) ignorée(s) par sécurité.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = tokens.accentDanger,
-                    )
+            if (plan.actions.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    plan.actions.take(8).forEach { act ->
+                        Text("• ${act.label}", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                    }
+                    if (plan.actions.size > 8) {
+                        Text("… +${plan.actions.size - 8} autre(s) action(s)", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                    }
+                    if (plan.rejectedCount > 0) {
+                        Text(
+                            "${plan.rejectedCount} action(s) invalide(s) ignorée(s) par sécurité.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accentDanger,
+                        )
+                    }
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onApply,
-                    enabled = plan.actions.isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accentSuccess),
-                    modifier = Modifier.weight(1f).testTag("ai_apply_plan_button"),
-                ) {
-                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Appliquer")
+                if (!hasError) {
+                    Button(
+                        onClick = onApply,
+                        enabled = plan.actions.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = tokens.accentSuccess),
+                        modifier = Modifier.weight(1f).testTag("ai_apply_plan_button"),
+                    ) {
+                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Appliquer")
+                    }
                 }
                 OutlinedButton(
                     onClick = onDismiss,
-                    modifier = Modifier.testTag("ai_dismiss_plan_button"),
+                    modifier = (if (hasError) Modifier.fillMaxWidth() else Modifier).testTag("ai_dismiss_plan_button"),
                 ) {
                     Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Ignorer")
+                    Text(if (hasError) "Fermer" else "Ignorer")
                 }
             }
         }

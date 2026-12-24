@@ -110,6 +110,29 @@ fun LazyListScope.aiCloudLanItems(
                     }
                 }
 
+                if (provider == AiProviderType.FIREBASE_GEMINI) {
+                    Surface(
+                        color = tokens.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, tokens.accentSuccess.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Gemini intégré via Firebase AI Logic",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tokens.accentSuccess,
+                            )
+                            Text(
+                                "Aucune clé API requise · Protégé par App Check · Streaming structuré avec bascule auto gemini-4-hydrogen → gemini-3.5-flash-lite.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary,
+                            )
+                        }
+                    }
+                }
+
                 if (provider == AiProviderType.GEMINI_COMPAT || provider == AiProviderType.OPENAI_COMPAT) {
                     Text(provider.headerHint, style = MaterialTheme.typography.labelSmall, color = tokens.accentSecondary)
                     if (provider == AiProviderType.OPENAI_COMPAT) {

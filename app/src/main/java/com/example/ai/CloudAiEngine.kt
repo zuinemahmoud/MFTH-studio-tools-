@@ -19,6 +19,7 @@ import java.net.URL
 class CloudAiEngine(
     private val keyVault: ApiKeyVault,
     private val localRuntime: LocalLlmEngine? = null,
+    private val firebaseGemini: FirebaseGeminiAiEngine? = null,
 ) : AiEngine {
 
     override suspend fun generatePlan(
@@ -27,6 +28,16 @@ class CloudAiEngine(
         config: AiProviderConfig,
     ): AiPlanResult = withContext(Dispatchers.IO) {
         when (config.provider) {
+            AiProviderType.FIREBASE_GEMINI -> {
+                val engine = firebaseGemini ?: return@withContext AiPlanResult(
+                    summary = "Moteur Gemini (Firebase AI Logic) indisponible.",
+                    actions = emptyList(),
+                    sourceLabel = config.provider.label,
+                    usedFallback = false,
+                    errorMessage = "Le moteur Firebase AI Logic n'est pas initialisé.",
+                )
+                return@withContext engine.generatePlan(prompt, context, config.microScoreMode)
+            }
             AiProviderType.OFFLINE_ONLY -> {
                 return@withContext OfflineMusicalFallback.generatePlan(prompt, context, reason = null)
             }

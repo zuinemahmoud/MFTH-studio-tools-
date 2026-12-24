@@ -5,6 +5,7 @@ import com.example.ai.AiEngine
 import com.example.ai.AndroidKeyStoreVault
 import com.example.ai.ApiKeyVault
 import com.example.ai.CloudAiEngine
+import com.example.ai.FirebaseGeminiAiEngine
 import com.example.ai.LiteRtLmRuntime
 import com.example.ai.LocalLlmEngine
 import com.example.ai.LocalModelStore
@@ -34,6 +35,8 @@ class PulseForgeApp : Application() {
         private set
     lateinit var localLlmEngine: LocalLlmEngine
         private set
+    lateinit var firebaseGeminiEngine: FirebaseGeminiAiEngine
+        private set
     lateinit var aiEngine: AiEngine
         private set
     lateinit var settingsStore: SettingsStore
@@ -49,7 +52,8 @@ class PulseForgeApp : Application() {
         apiKeyVault = AndroidKeyStoreVault(this)
         localModelStore = LocalModelStore(this)
         localLlmEngine = LiteRtLmRuntime(cacheDir.absolutePath)
-        aiEngine = CloudAiEngine(apiKeyVault, localLlmEngine)
+        firebaseGeminiEngine = FirebaseGeminiAiEngine()
+        aiEngine = CloudAiEngine(apiKeyVault, localLlmEngine, firebaseGeminiEngine)
         settingsStore = SettingsStore(this)
         audioEngine = AudioTrackEngine(this)
         audioEngine.start()
