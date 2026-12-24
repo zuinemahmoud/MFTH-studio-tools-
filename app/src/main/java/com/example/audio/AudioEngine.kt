@@ -1,0 +1,65 @@
+package com.example.audio
+
+import com.example.fx.FxSlot
+import com.example.fx.MixerBus
+import com.example.fx.MixerChannel
+import com.example.instruments.BassParams
+import com.example.instruments.BassPattern
+import com.example.instruments.SynthParams
+import com.example.instruments.SynthPattern
+import com.example.sequencer.DrumKitType
+import com.example.sequencer.PadParams
+import com.example.sequencer.PatternData
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Interface du moteur audio temps réel.
+ * Permet d'isoler la couche audio de l'interface et des tests unitaires.
+ */
+interface AudioEngine {
+    val stats: StateFlow<AudioEngineStats>
+    val currentSampleRate: Int
+
+    fun start()
+    fun stopEngine()
+    fun pauseForLifecycle()
+    fun resumeForLifecycle()
+
+    fun setPlaying(playing: Boolean, withCountIn: Boolean = false)
+    fun stopAndReset()
+    fun panic()
+
+    fun triggerPad(padIndex: Int, velocity: Float, pitchCentsOffset: Float = 0f)
+    fun bassNoteOn(midiNote: Int, centsOffset: Float = 0f, velocity: Float = 0.85f, accent: Boolean = false, slide: Boolean = false)
+    fun bassNoteOff()
+    fun synthNoteOn(midiNote: Int, centsOffset: Float = 0f, velocity: Float = 0.8f)
+    fun synthNoteOff(midiNote: Int)
+    fun synthReleaseAll()
+
+    fun setTempo(bpm: Int)
+    fun setSwing(swingPercent: Int)
+    fun setMasterGain(gain: Float)
+    fun setMetronomeEnabled(enabled: Boolean)
+    fun setCountInEnabled(enabled: Boolean)
+    fun setBufferFrames(frames: Int)
+    fun setLowLatencyMode(enabled: Boolean)
+    fun resetUnderrunCounter()
+
+    fun updatePattern(pattern: PatternData)
+    fun updatePads(pads: List<PadParams>)
+    fun updateBass(params: BassParams, pattern: BassPattern)
+    fun updateSynth(params: SynthParams, pattern: SynthPattern)
+    fun updateMixer(channels: List<MixerChannel>)
+    fun updateFxRack(rack: Map<MixerBus, List<FxSlot>>)
+    fun loadKit(kitType: DrumKitType)
+    fun setCustomPadSample(padIndex: Int, pcm: FloatArray)
+    fun clearCustomPadSample(padIndex: Int)
+    fun clearAllCustomPadSamples()
+    fun previewSample(pcm: FloatArray)
+    fun clearClipIndicator()
+
+    /** Position exacte actuelle en pas (utile pour l'enregistrement live / quantification). */
+    fun exactStepPosition(): Double
+
+    fun release()
+}

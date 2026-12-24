@@ -1,0 +1,597 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Piano
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewTimeline
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Piano
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.ViewTimeline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.ui.StudioDestination
+import com.example.ui.StudioViewModel
+import com.example.ui.components.PadEditorSheet
+import com.example.ui.components.StepDetailSheet
+import com.example.ui.components.TransportBar
+import com.example.ui.theme.PulseForgeTheme
+
+private data class NavItem(
+    val dest: StudioDestination,
+    val labelRes: Int,
+    val activeIcon: ImageVector,
+    val inactiveIcon: ImageVector,
+    val testTag: String,
+)
+
+private val studioNavItems = listOf(
+    NavItem(StudioDestination.PADS, R.string.nav_pads, Icons.Filled.GridView, Icons.Outlined.GridView, "nav_pads"),
+    NavItem(StudioDestination.CREATE, R.string.nav_create, Icons.Filled.AutoFixHigh, Icons.Outlined.AutoFixHigh, "nav_create"),
+    NavItem(StudioDestination.SEQUENCER, R.string.nav_sequencer, Icons.Filled.ViewTimeline, Icons.Outlined.ViewTimeline, "nav_sequencer"),
+    NavItem(StudioDestination.BASS, R.string.nav_bass, Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq, "nav_bass"),
+    NavItem(StudioDestination.SYNTH, R.string.nav_synth, Icons.Filled.Piano, Icons.Outlined.Piano, "nav_synth"),
+    NavItem(StudioDestination.MIXER_FX, R.string.nav_mixer_fx, Icons.Filled.Tune, Icons.Outlined.Tune, "nav_mixer_fx"),
+    NavItem(StudioDestination.LIVE, R.string.nav_live, Icons.Filled.Bolt, Icons.Outlined.Bolt, "nav_live"),
+    NavItem(StudioDestination.LIBRARY, R.string.nav_library, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic, "nav_library"),
+    NavItem(StudioDestination.AI, R.string.nav_ai, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
+    NavItem(StudioDestination.PATTERNS, R.string.nav_patterns, Icons.Filled.Layers, Icons.Outlined.Layers, "nav_patterns"),
+    NavItem(StudioDestination.DIAGNOSTIC, R.string.nav_diagnostic, Icons.Filled.Speed, Icons.Outlined.Speed, "nav_diagnostic"),
+)
+
+@Composable
+fun PulseForgeRoot(viewModel: StudioViewModel) {
+    val tokens = PulseForgeTheme.tokens
+    val ui by viewModel.uiState.collectAsStateWithLifecycle()
+    val stats by viewModel.audioStats.collectAsStateWithLifecycle()
+    val isMicRecording by viewModel.isMicRecording.collectAsStateWithLifecycle()
+    val micPeak by viewModel.micPeakLevel.collectAsStateWithLifecycle()
+    val micDurationSec by viewModel.micDurationSec.collectAsStateWithLifecycle()
+    val localRuntimeState by viewModel.localRuntimeState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(ui.destination) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    BackHandler(enabled = ui.destination != StudioDestination.PADS) {
+        viewModel.navigate(StudioDestination.PADS)
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(tokens.background, tokens.surface),
+                ),
+            ),
+    ) {
+        val useRail = maxWidth >= 640.dp
+
+        Scaffold(
+            containerColor = tokens.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useRail) {
+                    // Barre de navigation horizontale fluide pour les 7 écrans Phase 1+2
+                    Surface(
+                        color = tokens.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, tokens.border)
+                            .windowInsetsPadding(WindowInsets.navigationBars),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                        ) {
+                            studioNavItems.forEach { item ->
+                                val selected = ui.destination == item.dest
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (selected) tokens.accentPrimary.copy(alpha = 0.16f) else tokens.surface,
+                                        )
+                                        .clickable { viewModel.navigate(item.dest) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag(item.testTag),
+                                ) {
+                                    Icon(
+                                        imageVector = if (selected) item.activeIcon else item.inactiveIcon,
+                                        contentDescription = stringResource(item.labelRes),
+                                        tint = if (selected) tokens.accentPrimary else tokens.textMuted,
+                                    )
+                                    Text(
+                                        text = stringResource(item.labelRes),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) tokens.accentPrimary else tokens.textMuted,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (useRail) {
+                    NavigationRail(
+                        containerColor = tokens.surface,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .border(1.dp, tokens.border),
+                    ) {
+                        studioNavItems.forEach { item ->
+                            val selected = ui.destination == item.dest
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { viewModel.navigate(item.dest) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) item.activeIcon else item.inactiveIcon,
+                                        contentDescription = stringResource(item.labelRes),
+                                    )
+                                },
+                                label = { Text(stringResource(item.labelRes), style = MaterialTheme.typography.labelSmall) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = tokens.accentPrimary,
+                                    selectedTextColor = tokens.accentPrimary,
+                                    indicatorColor = tokens.accentPrimary.copy(alpha = 0.16f),
+                                    unselectedIconColor = tokens.textMuted,
+                                    unselectedTextColor = tokens.textMuted,
+                                ),
+                                modifier = Modifier.testTag(item.testTag),
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    TransportBar(
+                        projectName = ui.project.name,
+                        bpm = ui.project.bpm,
+                        swingPercent = ui.project.swingPercent,
+                        songMode = ui.project.songMode,
+                        isRecording = ui.isRecording,
+                        metronomeEnabled = ui.metronomeEnabled,
+                        countInEnabled = ui.countInEnabled,
+                        canUndo = ui.canUndo,
+                        canRedo = ui.canRedo,
+                        stats = stats,
+                        onTogglePlay = viewModel::togglePlay,
+                        onStop = viewModel::stopTransport,
+                        onToggleRec = viewModel::toggleRecord,
+                        onBpmChange = viewModel::setBpm,
+                        onTapTempo = viewModel::tapTempo,
+                        onSwingChange = viewModel::setSwing,
+                        onToggleMetronome = viewModel::toggleMetronome,
+                        onToggleCountIn = viewModel::toggleCountIn,
+                        onToggleSongMode = viewModel::toggleSongMode,
+                        onUndo = viewModel::undo,
+                        onRedo = viewModel::redo,
+                        onClearClip = viewModel::clearClip,
+                        onOpenGuide = { viewModel.setShowGuide(true) },
+                    )
+
+                    AnimatedVisibility(visible = !ui.isLoading && !ui.settings.onboardingDismissed) {
+                        Surface(
+                            color = tokens.accentPrimary.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .border(1.dp, tokens.accentPrimary.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.guide_banner_title),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = tokens.accentPrimary,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.guide_banner_sub),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.textSecondary,
+                                    )
+                                }
+                                TextButton(onClick = { viewModel.setShowGuide(true) }) {
+                                    Text(stringResource(R.string.action_help))
+                                }
+                                IconButton(onClick = viewModel::dismissOnboardingBanner) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.action_close),
+                                        tint = tokens.textMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (ui.isLoading) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            CircularProgressIndicator(color = tokens.accentPrimary)
+                        }
+                    } else {
+                        when (ui.destination) {
+                            StudioDestination.PADS -> PadsScreen(
+                                pads = ui.project.pads,
+                                activeBank = ui.activeBank,
+                                selectedPadIndex = ui.selectedPadIndex,
+                                kitType = ui.project.kitType,
+                                isRecording = ui.isRecording,
+                                quantizePercent = ui.settings.quantizePercent,
+                                hapticsEnabled = ui.settings.hapticsEnabled,
+                                padHitCounters = ui.padHitCounters,
+                                onSelectBank = viewModel::setBank,
+                                onHitPad = viewModel::hitPad,
+                                onSelectKit = viewModel::selectKit,
+                                onSelectQuantize = viewModel::setQuantizePercent,
+                                onToggleMute = viewModel::togglePadMute,
+                                onToggleSolo = viewModel::togglePadSolo,
+                                onEditPad = viewModel::openPadEditor,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.CREATE -> CreateScreen(
+                                activeStyleId = ui.activeStyleId,
+                                currentBpm = ui.project.bpm,
+                                onApplyStyle = viewModel::applyStyleTemplate,
+                                onVariation = viewModel::applyStyleVariation,
+                                onOpenAiStudio = { viewModel.navigate(StudioDestination.AI) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.SEQUENCER -> ui.project.activePattern?.let { pat ->
+                                SequencerScreen(
+                                    pattern = pat,
+                                    pads = ui.project.pads,
+                                    activeBank = ui.activeBank,
+                                    selectedPadIndex = ui.selectedPadIndex,
+                                    currentStep = stats.currentStep,
+                                    hasCopiedTrack = ui.copiedTrack != null,
+                                    onSelectBank = viewModel::setBank,
+                                    onSelectPad = viewModel::selectPad,
+                                    onToggleStep = viewModel::toggleStep,
+                                    onSetStepActive = viewModel::setStepActive,
+                                    onOpenStepDetail = viewModel::openStepDetail,
+                                    onSetPatternLength = viewModel::setPatternLength,
+                                    onSetTrackLength = viewModel::setTrackLength,
+                                    onSetTimeSignature = viewModel::setTimeSignature,
+                                    onCopyTrack = viewModel::copyTrack,
+                                    onPasteTrack = viewModel::pasteTrack,
+                                    onDuplicateTrack = viewModel::duplicateTrack,
+                                    onShiftTrack = viewModel::shiftTrack,
+                                    onReverseTrack = viewModel::reverseTrack,
+                                    onClearTrack = viewModel::clearTrack,
+                                    onClearPattern = viewModel::clearPattern,
+                                    onEditPad = viewModel::openPadEditor,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            StudioDestination.BASS -> BassScreen(
+                                params = ui.project.bassParams,
+                                pattern = ui.project.bassPattern,
+                                currentStep = stats.currentStep,
+                                onSelectPreset = viewModel::selectBassPreset,
+                                onUpdateParams = { fn -> viewModel.updateBassParams(recordUndo = false, transform = fn) },
+                                onToggleStep = viewModel::toggleBassStep,
+                                onUpdateStep = viewModel::updateBassStep,
+                                onNoteOn = viewModel::bassNoteOn,
+                                onNoteOff = viewModel::bassNoteOff,
+                                onFollowDrums = viewModel::bassFollowDrums,
+                                onFollowChords = viewModel::bassFollowChords,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.SYNTH -> SynthScreen(
+                                params = ui.project.synthParams,
+                                pattern = ui.project.synthPattern,
+                                currentStep = stats.currentStep,
+                                onSelectPreset = viewModel::selectSynthPreset,
+                                onUpdateParams = { fn -> viewModel.updateSynthParams(recordUndo = false, transform = fn) },
+                                onUpdateModSlot = viewModel::updateSynthModSlot,
+                                onToggleStep = viewModel::toggleSynthStep,
+                                onSetStepDegree = viewModel::setSynthStepDegree,
+                                onNoteOn = viewModel::synthNoteOn,
+                                onNoteOff = viewModel::synthNoteOff,
+                                onPlayChord = { deg -> viewModel.synthPlayChord(deg, false) },
+                                onReleaseChord = { deg -> viewModel.synthReleaseChord(deg, false) },
+                                onReleaseAll = viewModel::synthReleaseAll,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.MIXER_FX -> MixerFxScreen(
+                                channels = ui.project.mixerChannels,
+                                fxRack = ui.project.fxRack,
+                                macros = ui.project.macros,
+                                automationPoints = ui.project.automationPoints,
+                                isAutomationRecording = ui.isAutomationRecording,
+                                stats = stats,
+                                onUpdateChannel = viewModel::updateMixerChannel,
+                                onUpdateFxSlot = viewModel::updateFxSlot,
+                                onChangeFxType = viewModel::changeFxType,
+                                onMoveFxSlot = viewModel::moveFxSlot,
+                                onToggleAutoRec = viewModel::toggleAutomationRecording,
+                                onSetMacroTarget = viewModel::setMacroTarget,
+                                onSetMacroValue = viewModel::setMacroValue,
+                                onClearAutomation = viewModel::clearAutomation,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.LIVE -> LiveScreen(
+                                scenes = ui.project.liveScenes,
+                                patterns = ui.project.patterns,
+                                activeSceneIndex = ui.activeLiveSceneIndex,
+                                activePerformanceFxId = ui.activePerformanceFxId,
+                                bpm = ui.project.bpm,
+                                swingPercent = ui.project.swingPercent,
+                                mixerChannels = ui.project.mixerChannels,
+                                macros = ui.project.macros,
+                                onTriggerScene = viewModel::triggerLiveScene,
+                                onCaptureScene = viewModel::captureLiveScene,
+                                onTogglePerformanceFx = viewModel::togglePerformanceFx,
+                                onToggleBusMute = viewModel::toggleBusMute,
+                                onSetMacroValue = viewModel::setMacroValue,
+                                onVariation = viewModel::applyStyleVariation,
+                                onPanic = viewModel::panic,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.LIBRARY -> LibraryScreen(
+                                samples = ui.librarySamples,
+                                credits = ui.libraryCredits,
+                                pads = ui.project.pads,
+                                isMicRecording = isMicRecording,
+                                micPeak = micPeak,
+                                micDurationSec = micDurationSec,
+                                isBusy = ui.isLibraryBusy,
+                                onImportUris = viewModel::importSamplesFromUris,
+                                onStartMic = viewModel::startMicRecording,
+                                onStopMic = viewModel::stopMicRecording,
+                                onDownloadHttps = viewModel::downloadSampleHttps,
+                                onPreviewSample = viewModel::previewLibrarySample,
+                                onToggleFavorite = viewModel::toggleLibraryFavorite,
+                                onAssignToPad = viewModel::assignSampleToPad,
+                                onProcessAndSave = viewModel::processAndSaveSampleCopy,
+                                onSliceToPads = viewModel::sliceSampleToPads,
+                                onDeleteSample = viewModel::deleteLibrarySample,
+                                onShowMessage = viewModel::showToastMessage,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.AI -> AiScreen(
+                                config = viewModel.currentAiConfig(),
+                                maskedKey = ui.aiMaskedKey,
+                                hfTokenMasked = ui.hfTokenMasked,
+                                isBusy = ui.isAiBusy,
+                                pendingPlan = ui.pendingAiPlan,
+                                history = ui.aiHistory,
+                                canUndo = ui.canUndo,
+                                deviceCapability = ui.deviceAiCapability,
+                                runtimeState = localRuntimeState,
+                                localBackendChoice = com.example.ai.LocalBackendChoice.fromId(ui.settings.localBackendId),
+                                installedModels = ui.installedLocalModels,
+                                localModelsDiskMb = ui.localModelsDiskMb,
+                                catalogFiles = ui.catalogFiles,
+                                hfRepos = ui.hfRepos,
+                                selectedRepoId = ui.selectedRepoId,
+                                isLoadingCatalog = ui.isLoadingCatalog,
+                                catalogError = ui.catalogError,
+                                modelTransfer = ui.modelTransfer,
+                                recommendedModelId = ui.recommendedModelId,
+                                lastDownloadError = ui.lastDownloadError,
+                                hasRetryableDownload = ui.lastFailedCatalogItem != null,
+                                microScoreMode = ui.microScoreMode,
+                                lanProbeResult = ui.lanProbeResult,
+                                isProbingLan = ui.isProbingLan,
+                                onSendPrompt = viewModel::sendAiPrompt,
+                                onCancelGeneration = viewModel::cancelAiGeneration,
+                                onSelectMicroScoreMode = viewModel::setMicroScoreMode,
+                                onApplyPendingPlan = viewModel::applyPendingAiPlan,
+                                onDismissPendingPlan = viewModel::dismissPendingAiPlan,
+                                onSaveConfig = viewModel::saveAiConfig,
+                                onSaveApiKey = viewModel::saveAiApiKey,
+                                onDeleteApiKey = viewModel::deleteAiApiKey,
+                                onSaveHfToken = viewModel::saveHfToken,
+                                onDeleteHfToken = viewModel::deleteHfToken,
+                                onProbeLan = viewModel::probeLanServer,
+                                onSaveLanConfig = viewModel::saveLanConfig,
+                                onSelectBackend = viewModel::setLocalBackendChoice,
+                                onLoadInstalledModel = viewModel::loadInstalledModel,
+                                onUnloadLocalModel = viewModel::unloadLocalModel,
+                                onBenchmarkModel = viewModel::runMicroModelBenchmark,
+                                onDeleteInstalledModel = viewModel::deleteInstalledModel,
+                                onDownloadCatalogModel = viewModel::downloadCatalogModel,
+                                onRetryDownload = viewModel::retryLastFailedDownload,
+                                onCancelTransfer = viewModel::cancelModelTransfer,
+                                onImportLocalModel = viewModel::registerLocalModelUri,
+                                onSearchHf = viewModel::searchHfCommunity,
+                                onInspectRepo = viewModel::inspectHfRepo,
+                                onAutoRefreshCatalog = viewModel::autoRefreshCatalogIfNeeded,
+                                onUndo = viewModel::undo,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.PATTERNS -> PatternsScreen(
+                                project = ui.project,
+                                projects = ui.projects,
+                                activeSongIndex = ui.lastSongIndex,
+                                onSelectPattern = viewModel::selectPattern,
+                                onCreatePattern = viewModel::createPattern,
+                                onDuplicatePattern = viewModel::duplicatePattern,
+                                onRenamePattern = viewModel::renamePattern,
+                                onDeletePattern = viewModel::deletePattern,
+                                onAddPatternToSong = viewModel::addPatternToSong,
+                                onRemoveSongEntry = viewModel::removeSongEntry,
+                                onCycleSongRepeats = viewModel::cycleSongEntryRepeats,
+                                onClearSongChain = viewModel::clearSongChain,
+                                onCreateProject = viewModel::createNewProject,
+                                onLoadProject = viewModel::loadProject,
+                                onRenameCurrentProject = viewModel::renameCurrentProject,
+                                onDeleteProject = viewModel::deleteProject,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioDestination.DIAGNOSTIC -> DiagnosticScreen(
+                                stats = stats,
+                                settings = ui.settings,
+                                masterGain = ui.project.masterGain,
+                                historyEntries = ui.historyEntries,
+                                onMasterGainChange = viewModel::setMasterGain,
+                                onBufferFramesChange = viewModel::setBufferFrames,
+                                onLowLatencyChange = viewModel::setLowLatencyMode,
+                                onHapticsChange = viewModel::setHapticsEnabled,
+                                onVelocityCurveChange = viewModel::setVelocityCurve,
+                                onCalibrationMsChange = viewModel::setCalibrationMs,
+                                onResetUnderruns = viewModel::resetUnderruns,
+                                onPanic = viewModel::panic,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ui.editingPadIndex?.let { padIdx ->
+        val pad = ui.project.pads.getOrNull(padIdx) ?: return@let
+        val trkLen = ui.project.activePattern?.track(padIdx)?.safeLength ?: 16
+        val accent = tokens.padColors.getOrElse(padIdx) { tokens.accentPrimary }
+        PadEditorSheet(
+            pad = pad,
+            trackLength = trkLen,
+            accentColor = accent,
+            onParamChange = { key, value -> viewModel.updatePadParam(padIdx, key, value, recordUndo = false) },
+            onTrackLengthChange = { len -> viewModel.setTrackLength(padIdx, len) },
+            onPreview = { viewModel.hitPad(padIdx, 0.9f) },
+            onDismiss = viewModel::closePadEditor,
+        )
+    }
+
+    ui.editingStep?.let { (padIdx, stepIdx) ->
+        val pat = ui.project.activePattern ?: return@let
+        val step = pat.track(padIdx).stepAt(stepIdx)
+        val padName = ui.project.pads.getOrNull(padIdx)?.name ?: "Pad ${padIdx + 1}"
+        val accent = tokens.padColors.getOrElse(padIdx) { tokens.accentPrimary }
+        StepDetailSheet(
+            padName = padName,
+            step = step,
+            accentColor = accent,
+            onUpdate = { updated -> viewModel.updateStepDetail(padIdx, stepIdx, updated) },
+            onDismiss = viewModel::closeStepDetail,
+        )
+    }
+
+    if (ui.showGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.setShowGuide(false) },
+            containerColor = tokens.surfaceElevated,
+            title = { Text(stringResource(R.string.guide_title), color = tokens.accentPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.guide_step_1), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.guide_step_2), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.guide_step_3), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.guide_step_4), style = MaterialTheme.typography.bodyMedium)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.setShowGuide(false)
+                        viewModel.dismissOnboardingBanner()
+                    },
+                ) {
+                    Text(stringResource(R.string.guide_close), color = tokens.accentPrimary)
+                }
+            },
+        )
+    }
+}

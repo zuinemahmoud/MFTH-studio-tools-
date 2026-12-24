@@ -1,0 +1,6 @@
+{
+  "name": "PulseForge",
+  "description": "Drum machine et studio rythmique temps réel avec 16 pads, séquenceur polyrythmique, 6 kits synthétisés hors-ligne et sauvegarde locale.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

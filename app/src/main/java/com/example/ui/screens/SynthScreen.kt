@@ -1,0 +1,504 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.instruments.ArpMode
+import com.example.instruments.FilterMode
+import com.example.instruments.ModDest
+import com.example.instruments.ModSlot
+import com.example.instruments.ModSource
+import com.example.instruments.SynthInputMode
+import com.example.instruments.SynthParams
+import com.example.instruments.SynthPattern
+import com.example.instruments.SynthPreset
+import com.example.instruments.WaveType
+import com.example.music.MusicTheory
+import com.example.music.MusicalScale
+import com.example.ui.components.StudioKnob
+import com.example.ui.theme.PulseForgeTheme
+import kotlin.math.roundToInt
+
+@Composable
+fun SynthScreen(
+    params: SynthParams,
+    pattern: SynthPattern,
+    currentStep: Int,
+    onSelectPreset: (SynthPreset) -> Unit,
+    onUpdateParams: (transform: (SynthParams) -> SynthParams) -> Unit,
+    onUpdateModSlot: (index: Int, slot: ModSlot) -> Unit,
+    onToggleStep: (Int) -> Unit,
+    onSetStepDegree: (stepIndex: Int, degree: Int) -> Unit,
+    onNoteOn: (midiNote: Int, cents: Float) -> Unit,
+    onNoteOff: (midiNote: Int) -> Unit,
+    onPlayChord: (degree: Int) -> Unit,
+    onReleaseChord: (degree: Int) -> Unit,
+    onReleaseAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = PulseForgeTheme.tokens
+    var inputMode by remember { mutableStateOf(SynthInputMode.CHORDS) }
+    val accent = tokens.accentSecondary
+    val romanDegrees = listOf("I", "II", "III", "IV", "V", "VI", "VII")
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        // 6 Presets Synthé
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            SynthPreset.entries.forEach { preset ->
+                FilterChip(
+                    selected = params.presetId == preset.id,
+                    onClick = { onSelectPreset(preset) },
+                    label = { Text(preset.label, style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = accent.copy(alpha = 0.25f),
+                        selectedLabelColor = accent,
+                    ),
+                    modifier = Modifier.testTag("synth_preset_${preset.id}"),
+                )
+            }
+        }
+
+        // Oscillateurs + Filtre mode + Hold + Arpégiateur
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            FilterMode.entries.forEach { fm ->
+                FilterChip(
+                    selected = params.filterMode == fm,
+                    onClick = { onUpdateParams { it.copy(filterMode = fm) } },
+                    label = { Text(fm.label, style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+            WaveType.entries.take(4).forEach { w ->
+                FilterChip(
+                    selected = params.osc1Wave == w,
+                    onClick = { onUpdateParams { it.copy(osc1Wave = w) } },
+                    label = { Text("O1:${w.label}", style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Hold", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                Switch(
+                    checked = params.holdEnabled,
+                    onCheckedChange = {
+                        onUpdateParams { p -> p.copy(holdEnabled = it) }
+                        if (!it) onReleaseAll()
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = accent),
+                )
+            }
+        }
+
+        // Arpégiateur + Gamme
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            ArpMode.entries.forEach { arp ->
+                FilterChip(
+                    selected = params.arpMode == arp,
+                    onClick = { onUpdateParams { it.copy(arpMode = arp) } },
+                    label = { Text("Arp:${arp.label}", style = MaterialTheme.typography.labelSmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.22f),
+                        selectedLabelColor = tokens.accentPrimary,
+                    ),
+                )
+            }
+            MusicalScale.entries.forEach { sc ->
+                FilterChip(
+                    selected = params.scale == sc,
+                    onClick = { onUpdateParams { it.copy(scale = sc) } },
+                    label = { Text(sc.label, style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+        }
+
+        // Potentiomètres Synthé (2 Osc, Sub, Bruit, Unisson, Désaccord, Filtre, 2 ADSR, 2 LFO)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(tokens.surfaceElevated)
+                .border(1.dp, tokens.border, RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
+                StudioKnob(
+                    label = "Mix Osc",
+                    value = params.oscMix,
+                    min = 0f,
+                    max = 1f,
+                    defaultValue = 0.45f,
+                    valueText = "${(params.oscMix * 100).roundToInt()}%",
+                    accentColor = accent,
+                    onValueChange = { v -> onUpdateParams { it.copy(oscMix = v) } },
+                    size = 48.dp,
+                )
+                StudioKnob(
+                    label = "Désaccord",
+                    value = params.detuneCents,
+                    min = 0f,
+                    max = 60f,
+                    defaultValue = 14f,
+                    valueText = "${params.detuneCents.roundToInt()}ct",
+                    accentColor = tokens.accentPrimary,
+                    onValueChange = { v -> onUpdateParams { it.copy(detuneCents = v) } },
+                    size = 48.dp,
+                )
+                StudioKnob(
+                    label = "Sub",
+                    value = params.subLevel,
+                    min = 0f,
+                    max = 1f,
+                    defaultValue = 0.22f,
+                    valueText = "${(params.subLevel * 100).roundToInt()}%",
+                    accentColor = tokens.accentWarning,
+                    onValueChange = { v -> onUpdateParams { it.copy(subLevel = v) } },
+                    size = 48.dp,
+                )
+                StudioKnob(
+                    label = "Bruit",
+                    value = params.noiseLevel,
+                    min = 0f,
+                    max = 0.6f,
+                    defaultValue = 0.05f,
+                    valueText = "${(params.noiseLevel * 100).roundToInt()}%",
+                    accentColor = tokens.textSecondary,
+                    onValueChange = { v -> onUpdateParams { it.copy(noiseLevel = v) } },
+                    size = 48.dp,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
+                StudioKnob(
+                    label = "Filtre",
+                    value = params.cutoffHz,
+                    min = 80f,
+                    max = 14000f,
+                    defaultValue = 3200f,
+                    valueText = if (params.cutoffHz >= 1000f) "%.1fk".format(params.cutoffHz / 1000f) else "${params.cutoffHz.roundToInt()}Hz",
+                    accentColor = accent,
+                    onValueChange = { v -> onUpdateParams { it.copy(cutoffHz = v) } },
+                    size = 48.dp,
+                )
+                StudioKnob(
+                    label = "Réso.",
+                    value = params.resonance,
+                    min = 0f,
+                    max = 0.9f,
+                    defaultValue = 0.28f,
+                    valueText = "${(params.resonance * 100).roundToInt()}%",
+                    accentColor = accent,
+                    onValueChange = { v -> onUpdateParams { it.copy(resonance = v) } },
+                    size = 48.dp,
+                )
+                StudioKnob(
+                    label = "Attaque",
+                    value = params.env1AttackMs,
+                    min = 1f,
+                    max = 1500f,
+                    defaultValue = 8f,
+                    valueText = "${params.env1AttackMs.roundToInt()}ms",
+                    accentColor = tokens.accentSuccess,
+                    onValueChange = { v -> onUpdateParams { it.copy(env1AttackMs = v) } },
+                    size = 48.dp,
+                )
+                StudioKnob(
+                    label = "Relâche",
+                    value = params.env1ReleaseMs,
+                    min = 20f,
+                    max = 2500f,
+                    defaultValue = 280f,
+                    valueText = "${params.env1ReleaseMs.roundToInt()}ms",
+                    accentColor = tokens.accentSuccess,
+                    onValueChange = { v -> onUpdateParams { it.copy(env1ReleaseMs = v) } },
+                    size = 48.dp,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
+                StudioKnob(
+                    label = "Env2 Filt.",
+                    value = params.env2FilterAmt,
+                    min = -1f,
+                    max = 1f,
+                    defaultValue = 0.45f,
+                    valueText = "${(params.env2FilterAmt * 100).roundToInt()}%",
+                    accentColor = tokens.accentWarning,
+                    onValueChange = { v -> onUpdateParams { it.copy(env2FilterAmt = v) } },
+                    size = 48.dp,
+                )
+                StudioKnob(
+                    label = "LFO 1",
+                    value = params.lfo1Amount,
+                    min = 0f,
+                    max = 1f,
+                    defaultValue = 0.12f,
+                    valueText = "${(params.lfo1Amount * 100).roundToInt()}%",
+                    accentColor = tokens.accentPrimary,
+                    onValueChange = { v -> onUpdateParams { it.copy(lfo1Amount = v) } },
+                    size = 48.dp,
+                )
+                StudioKnob(
+                    label = "LFO 2",
+                    value = params.lfo2Amount,
+                    min = 0f,
+                    max = 1f,
+                    defaultValue = 0.08f,
+                    valueText = "${(params.lfo2Amount * 100).roundToInt()}%",
+                    accentColor = tokens.accentPrimary,
+                    onValueChange = { v -> onUpdateParams { it.copy(lfo2Amount = v) } },
+                    size = 48.dp,
+                )
+                StudioKnob(
+                    label = "Volume",
+                    value = params.volume,
+                    min = 0f,
+                    max = 1.2f,
+                    defaultValue = 0.78f,
+                    valueText = "${(params.volume * 100).roundToInt()}%",
+                    accentColor = accent,
+                    onValueChange = { v -> onUpdateParams { it.copy(volume = v) } },
+                    size = 48.dp,
+                )
+            }
+        }
+
+        // Matrice de modulation compacte (3 slots)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(tokens.surface)
+                .border(1.dp, tokens.border, RoundedCornerShape(10.dp))
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("Matrice de modulation", style = MaterialTheme.typography.labelLarge, color = tokens.accentPrimary)
+            (0 until 3).forEach { idx ->
+                val slot = params.modSlots.getOrElse(idx) { ModSlot() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    FilterChip(
+                        selected = slot.source != ModSource.NONE,
+                        onClick = {
+                            val list = ModSource.entries
+                            val next = list[(list.indexOf(slot.source) + 1) % list.size]
+                            onUpdateModSlot(idx, slot.copy(source = next))
+                        },
+                        label = { Text(slot.source.label, style = MaterialTheme.typography.labelSmall) },
+                    )
+                    Text("→", color = tokens.textMuted)
+                    FilterChip(
+                        selected = slot.dest != ModDest.NONE,
+                        onClick = {
+                            val list = ModDest.entries
+                            val next = list[(list.indexOf(slot.dest) + 1) % list.size]
+                            onUpdateModSlot(idx, slot.copy(dest = next))
+                        },
+                        label = { Text(slot.dest.label, style = MaterialTheme.typography.labelSmall) },
+                    )
+                    Text(
+                        text = "${(slot.amount * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        modifier = Modifier
+                            .clickable {
+                                val nextAmt = if (slot.amount >= 0.8f) 0f else slot.amount + 0.25f
+                                onUpdateModSlot(idx, slot.copy(amount = nextAmt.coerceIn(-1f, 1f)))
+                            }
+                            .padding(horizontal = 6.dp),
+                    )
+                }
+            }
+        }
+
+        // Progression d'accords (16 pas)
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
+            for (s in 0 until 16) {
+                val st = pattern.stepAt(s)
+                val isCur = currentStep % pattern.safeLength == s
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(
+                            when {
+                                st.active -> accent.copy(alpha = 0.78f)
+                                s % 4 == 0 -> tokens.surfaceHighest
+                                else -> tokens.surfaceElevated
+                            },
+                        )
+                        .border(
+                            width = if (isCur) 2.dp else 1.dp,
+                            color = if (isCur) tokens.textPrimary else if (st.active) accent else tokens.border,
+                            shape = RoundedCornerShape(5.dp),
+                        )
+                        .clickable {
+                            if (st.active) onToggleStep(s) else onSetStepDegree(s, (s / 4) % 7)
+                        },
+                ) {
+                    Text(
+                        text = if (st.active) romanDegrees[Math.floorMod(st.chordDegree, 7)] else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.background,
+                    )
+                }
+            }
+        }
+
+        // Modes de jeu : Accords / Gamme / Clavier
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SynthInputMode.entries.forEach { m ->
+                FilterChip(
+                    selected = inputMode == m,
+                    onClick = { inputMode = m },
+                    label = { Text(m.label, style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = accent.copy(alpha = 0.24f),
+                        selectedLabelColor = accent,
+                    ),
+                )
+            }
+        }
+
+        when (inputMode) {
+            SynthInputMode.CHORDS -> {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(100.dp),
+                ) {
+                    romanDegrees.forEachIndexed { deg, label ->
+                        Surface(
+                            color = tokens.surfaceHighest,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .border(1.5.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
+                                .pointerInput(deg) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            onPlayChord(deg)
+                                            waitForUpOrCancellation()
+                                            onReleaseChord(deg)
+                                        }
+                                    }
+                                },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(label, style = MaterialTheme.typography.titleMedium, color = accent, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            SynthInputMode.SCALE, SynthInputMode.KEYBOARD -> {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(110.dp),
+                ) {
+                    for (deg in 0 until 10) {
+                        val (midi, cents) = if (inputMode == SynthInputMode.SCALE) {
+                            MusicTheory.scaleDegreeToMidiCents(params.rootNote, params.scale, 4, deg)
+                        } else {
+                            (60 + params.rootNote + deg) to 0f
+                        }
+                        Box(
+                            contentAlignment = Alignment.BottomCenter,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(tokens.surfaceHighest)
+                                .border(1.dp, tokens.accentPrimary.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .pointerInput(midi, cents) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            onNoteOn(midi, cents)
+                                            waitForUpOrCancellation()
+                                            onNoteOff(midi)
+                                        }
+                                    }
+                                }
+                                .padding(bottom = 10.dp),
+                        ) {
+                            Text(
+                                text = MusicTheory.noteLabel(midi, cents),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.accentPrimary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+    }
+}

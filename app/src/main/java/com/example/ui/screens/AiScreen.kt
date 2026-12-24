@@ -1,0 +1,609 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.ai.AiAction
+import com.example.ai.AiHistoryItem
+import com.example.ai.AiPlanResult
+import com.example.ai.AiProviderConfig
+import com.example.ai.AiProviderType
+import com.example.ai.CatalogModelFile
+import com.example.ai.DeviceAiCapability
+import com.example.ai.HfRepoSummary
+import com.example.ai.InstalledLocalModel
+import com.example.ai.LanProbeResult
+import com.example.ai.LocalBackendChoice
+import com.example.ai.LocalRuntimeState
+import com.example.ai.LocalServerProtocol
+import com.example.ai.MicroScoreMode
+import com.example.ai.ModelSizeTier
+import com.example.ai.ModelTransferProgress
+import com.example.ui.theme.PulseForgeTheme
+
+private val quickScorePrompts = listOf(
+    "Compose une mélodie Hijaz hypnotique",
+    "Partition deep house avec accords synthé",
+    "Beat Trap 140 bpm avec basse 808 et sidechain",
+    "Techno 132 bpm avec acid et compresseur",
+    "Groove marocain maqam bayati",
+    "Ambiance lo-fi chill 88 bpm avec accords",
+    "Basse plus agressive avec drive",
+    "Coupe la réverb synthé",
+)
+
+@Composable
+fun AiScreen(
+    config: AiProviderConfig,
+    maskedKey: String?,
+    hfTokenMasked: String?,
+    isBusy: Boolean,
+    pendingPlan: AiPlanResult?,
+    history: List<AiHistoryItem>,
+    canUndo: Boolean,
+    deviceCapability: DeviceAiCapability?,
+    runtimeState: LocalRuntimeState,
+    localBackendChoice: LocalBackendChoice,
+    installedModels: List<InstalledLocalModel>,
+    localModelsDiskMb: Long,
+    catalogFiles: List<CatalogModelFile>,
+    hfRepos: List<HfRepoSummary>,
+    selectedRepoId: String?,
+    isLoadingCatalog: Boolean,
+    catalogError: String?,
+    modelTransfer: ModelTransferProgress?,
+    recommendedModelId: String,
+    lastDownloadError: String?,
+    hasRetryableDownload: Boolean,
+    microScoreMode: MicroScoreMode,
+    lanProbeResult: LanProbeResult?,
+    isProbingLan: Boolean,
+    onSendPrompt: (String) -> Unit,
+    onCancelGeneration: () -> Unit,
+    onSelectMicroScoreMode: (MicroScoreMode) -> Unit,
+    onApplyPendingPlan: () -> Unit,
+    onDismissPendingPlan: () -> Unit,
+    onSaveConfig: (provider: AiProviderType, endpointUrl: String, modelId: String, autoFallback: Boolean) -> Unit,
+    onSaveApiKey: (provider: AiProviderType, rawKey: String) -> Unit,
+    onDeleteApiKey: (provider: AiProviderType) -> Unit,
+    onSaveHfToken: (String) -> Unit,
+    onDeleteHfToken: () -> Unit,
+    onProbeLan: (LocalServerProtocol, String) -> Unit,
+    onSaveLanConfig: (LocalServerProtocol, String, String, Boolean) -> Unit,
+    onSelectBackend: (LocalBackendChoice) -> Unit,
+    onLoadInstalledModel: (InstalledLocalModel) -> Unit,
+    onUnloadLocalModel: () -> Unit,
+    onBenchmarkModel: () -> Unit,
+    onDeleteInstalledModel: (InstalledLocalModel) -> Unit,
+    onDownloadCatalogModel: (CatalogModelFile) -> Unit,
+    onRetryDownload: () -> Unit,
+    onCancelTransfer: () -> Unit,
+    onImportLocalModel: (Uri) -> Unit,
+    onSearchHf: (String) -> Unit,
+    onInspectRepo: (String) -> Unit,
+    onAutoRefreshCatalog: () -> Unit,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = PulseForgeTheme.tokens
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Studio IA, 1 = Modèles, 2 = Cloud & LAN
+    var promptText by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedTier by remember { mutableStateOf(ModelSizeTier.ALL) }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == 1) onAutoRefreshCatalog()
+    }
+
+    val sendPromptNow: (String) -> Unit = { raw ->
+        val clean = raw.trim()
+        if (clean.isNotEmpty() && !isBusy) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            onSendPrompt(clean)
+            promptText = ""
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        // Navigation par sous-onglets claire et tactile
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            FilterChip(
+                selected = activeTab == 0,
+                onClick = { activeTab = 0 },
+                label = { Text("Studio IA") },
+                modifier = Modifier.testTag("ai_tab_studio"),
+            )
+            FilterChip(
+                selected = activeTab == 1,
+                onClick = { activeTab = 1 },
+                label = { Text("Modèles (${installedModels.size})") },
+                modifier = Modifier.testTag("ai_tab_models"),
+            )
+            FilterChip(
+                selected = activeTab == 2,
+                onClick = { activeTab = 2 },
+                label = { Text("Cloud & LAN") },
+                modifier = Modifier.testTag("ai_tab_cloud"),
+            )
+        }
+
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        ) {
+            when (activeTab) {
+                0 -> {
+                    // Bandeau source IA active
+                    item(key = "active_banner") {
+                        Surface(
+                            color = tokens.surfaceElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, tokens.accentPrimary.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(12.dp),
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = tokens.accentPrimary)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = config.provider.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.textPrimary,
+                                    )
+                                    val statusText = when (config.provider) {
+                                        AiProviderType.OFFLINE_ONLY -> "Compositeur local instantané (zéro réseau)"
+                                        AiProviderType.LOCAL_RUNTIME -> if (runtimeState.isReady) {
+                                            "Modèle chargé (${runtimeState.activeBackend}) : ${runtimeState.loadedModelName}"
+                                        } else "Aucun modèle chargé — ouvrez l'onglet Modèles"
+                                        AiProviderType.LAN_SERVER -> if (config.lanConfig.baseUrl.isNotBlank() && config.lanConfig.modelId.isNotBlank()) {
+                                            "${config.lanConfig.protocol.label} · ${config.lanConfig.modelId}"
+                                        } else "Serveur LAN à configurer — fallback local actif"
+                                        AiProviderType.GEMINI_COMPAT, AiProviderType.OPENAI_COMPAT ->
+                                            if (maskedKey != null && config.endpointUrl.isNotBlank() && config.modelId.isNotBlank()) {
+                                                "Clé $maskedKey · ${config.modelId}"
+                                            } else "Cloud à configurer — fallback local actif"
+                                    }
+                                    Text(statusText, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                }
+                                OutlinedButton(onClick = { activeTab = if (config.provider == AiProviderType.LOCAL_RUNTIME) 1 else 2 }) {
+                                    Text("Changer")
+                                }
+                            }
+                        }
+                    }
+
+                    // Invitation directe en 1 clic pour télécharger le micro-LLM recommandé s'il n'y a aucun modèle local
+                    if (installedModels.isEmpty() && modelTransfer == null) {
+                        val recItem = catalogFiles.firstOrNull { it.id == recommendedModelId } ?: catalogFiles.firstOrNull()
+                        if (recItem != null) {
+                            item(key = "quick_download_rec") {
+                                Surface(
+                                    color = tokens.surface,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, tokens.accentSecondary.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(10.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "Installer le micro-LLM recommandé",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = tokens.accentSecondary,
+                                            )
+                                            Text(
+                                                "${recItem.displayName} (${recItem.sizeLabel}) · auto-chargé après téléchargement",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textMuted,
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                onDownloadCatalogModel(recItem)
+                                                activeTab = 1
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = tokens.accentSecondary),
+                                            modifier = Modifier.testTag("ai_quick_download_button"),
+                                        ) {
+                                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Obtenir")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Sélecteur de mode compact (facilite le travail des petits modèles 0.6B-2B)
+                    item(key = "micro_mode_selector") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
+                            MicroScoreMode.entries.forEach { m ->
+                                FilterChip(
+                                    selected = microScoreMode == m,
+                                    onClick = { onSelectMicroScoreMode(m) },
+                                    label = { Text(m.label) },
+                                )
+                            }
+                        }
+                    }
+
+                    // Zone de saisie prompt + streaming LiteRT-LM
+                    item(key = "prompt_box") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = promptText,
+                                onValueChange = { promptText = it },
+                                placeholder = { Text("Ex. « Compose une mélodie Hijaz hypnotique avec basse 808 »") },
+                                minLines = 2,
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth().testTag("ai_prompt_input"),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Button(
+                                    onClick = { sendPromptNow(promptText) },
+                                    enabled = promptText.trim().isNotEmpty() && !isBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accentPrimary),
+                                    modifier = Modifier.weight(1f).testTag("ai_send_button"),
+                                ) {
+                                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Composer la partition")
+                                }
+                                if (runtimeState.isGenerating) {
+                                    OutlinedButton(onClick = onCancelGeneration) {
+                                        Icon(Icons.Filled.Stop, contentDescription = "Arrêter", tint = tokens.accentDanger, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onUndo,
+                                    enabled = canUndo,
+                                    modifier = Modifier.testTag("ai_undo_button"),
+                                ) {
+                                    Icon(Icons.Filled.Undo, contentDescription = "Annuler", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            if (isBusy) {
+                                LinearProgressIndicator(
+                                    color = tokens.accentPrimary,
+                                    trackColor = tokens.surfaceElevated,
+                                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                                )
+                            }
+                            if (runtimeState.isGenerating && runtimeState.streamingPreview.isNotBlank()) {
+                                Surface(
+                                    color = tokens.surface,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, tokens.accentSecondary.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
+                                ) {
+                                    Text(
+                                        text = runtimeState.streamingPreview,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = tokens.accentSecondary,
+                                        maxLines = 5,
+                                        modifier = Modifier.padding(8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Suggestions rapides (partitions & mélodies)
+                    item(key = "quick_prompts") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Idées rapides (partitions & mélodies)", style = MaterialTheme.typography.labelMedium, color = tokens.textMuted)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            ) {
+                                quickScorePrompts.forEach { preset ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { sendPromptNow(preset) },
+                                        label = { Text(preset, maxLines = 1) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Aperçu visuel de la partition proposée avant d'appliquer
+                    if (pendingPlan != null) {
+                        item(key = "pending_plan") {
+                            PendingPlanCard(
+                                plan = pendingPlan,
+                                onApply = onApplyPendingPlan,
+                                onDismiss = onDismissPendingPlan,
+                            )
+                        }
+                    }
+
+                    // Historique
+                    item(key = "history_hdr") {
+                        Text(
+                            "Historique (${history.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = tokens.textSecondary,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    if (history.isEmpty()) {
+                        item(key = "history_empty") {
+                            Text(
+                                "Téléchargez un petit modèle dans « Modèles », importez un .litertlm depuis votre téléphone, ou configurez un serveur LAN / Cloud BYOK dans « Cloud & LAN ».",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textMuted,
+                            )
+                        }
+                    } else {
+                        items(history, key = { it.id }) { entry ->
+                            Surface(
+                                color = tokens.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().border(1.dp, tokens.border, RoundedCornerShape(10.dp)),
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(entry.prompt, style = MaterialTheme.typography.labelLarge, color = tokens.textPrimary)
+                                    Text(entry.summary, style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                                    Text(
+                                        text = "${entry.sourceLabel} · ${entry.actionCount} action(s) · " +
+                                            (if (entry.applied) "Appliqué" else "Ignoré") +
+                                            (if (entry.usedFallback) " · Fallback" else ""),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (entry.usedFallback) tokens.accentWarning else tokens.textMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                1 -> aiModelsCatalogItems(
+                    deviceCapability = deviceCapability,
+                    runtimeState = runtimeState,
+                    backendChoice = localBackendChoice,
+                    installedModels = installedModels,
+                    diskUsageMb = localModelsDiskMb,
+                    catalogFiles = catalogFiles,
+                    hfRepos = hfRepos,
+                    selectedRepoId = selectedRepoId,
+                    isLoadingCatalog = isLoadingCatalog,
+                    catalogError = catalogError,
+                    transfer = modelTransfer,
+                    recommendedModelId = recommendedModelId,
+                    lastDownloadError = lastDownloadError,
+                    hasRetryableDownload = hasRetryableDownload,
+                    searchQuery = searchQuery,
+                    selectedTier = selectedTier,
+                    onSearchQueryChange = { searchQuery = it },
+                    onSelectTier = { selectedTier = it },
+                    onSelectBackend = onSelectBackend,
+                    onLoadModel = onLoadInstalledModel,
+                    onUnloadModel = onUnloadLocalModel,
+                    onBenchmarkModel = onBenchmarkModel,
+                    onDeleteModel = onDeleteInstalledModel,
+                    onDownloadModel = onDownloadCatalogModel,
+                    onRetryDownload = onRetryDownload,
+                    onCancelTransfer = onCancelTransfer,
+                    onImportFromPhone = onImportLocalModel,
+                    onSearchHf = onSearchHf,
+                    onInspectRepo = onInspectRepo,
+                )
+
+                2 -> aiCloudLanItems(
+                    config = config,
+                    maskedKey = maskedKey,
+                    hfTokenMasked = hfTokenMasked,
+                    lanProbeResult = lanProbeResult,
+                    isProbingLan = isProbingLan,
+                    onSaveConfig = onSaveConfig,
+                    onSaveApiKey = onSaveApiKey,
+                    onDeleteApiKey = onDeleteApiKey,
+                    onSaveHfToken = onSaveHfToken,
+                    onDeleteHfToken = onDeleteHfToken,
+                    onProbeLan = onProbeLan,
+                    onSaveLanConfig = onSaveLanConfig,
+                )
+            }
+
+            item(key = "bottom_spacer") { Spacer(Modifier.height(18.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun PendingPlanCard(
+    plan: AiPlanResult,
+    onApply: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = PulseForgeTheme.tokens
+    val drumSteps = remember(plan) {
+        plan.actions.filterIsInstance<AiAction.SetDrumStep>().filter { it.active }.map { it.stepIndex % 16 }.toSet()
+    }
+    val bassSteps = remember(plan) {
+        plan.actions.filterIsInstance<AiAction.SetBassStep>().filter { it.active }.map { it.stepIndex % 16 }.toSet()
+    }
+    val synthSteps = remember(plan) {
+        plan.actions.filterIsInstance<AiAction.SetSynthStep>().filter { it.active }.map { it.stepIndex % 16 }.toSet()
+    }
+
+    Surface(
+        color = tokens.surfaceElevated,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, if (plan.usedFallback) tokens.accentWarning else tokens.accentSuccess, RoundedCornerShape(14.dp))
+            .testTag("ai_pending_plan_card"),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    if (plan.usedFallback) Icons.Filled.Warning else Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = if (plan.usedFallback) tokens.accentWarning else tokens.accentSuccess,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = plan.sourceLabel + (plan.inferenceLatencyMs?.let { ms ->
+                        if (ms >= 1000L) String.format(java.util.Locale.FRANCE, " · %.1f s", ms / 1000.0) else " · $ms ms"
+                    } ?: ""),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (plan.usedFallback) tokens.accentWarning else tokens.accentSuccess,
+                )
+            }
+            if (!plan.fallbackReason.isNullOrBlank()) {
+                Text(
+                    text = "Fallback local activé : ${plan.fallbackReason}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.accentWarning,
+                )
+            }
+            Text(plan.summary, style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+
+            // Mini-aperçu de partition 16 pas (Batterie / Basse / Synthé)
+            if (drumSteps.isNotEmpty() || bassSteps.isNotEmpty() || synthSteps.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MiniScoreRow("Batt.", drumSteps, tokens.accentPrimary)
+                    MiniScoreRow("Basse", bassSteps, tokens.accentSecondary)
+                    MiniScoreRow("Synth", synthSteps, tokens.accentSuccess)
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                plan.actions.take(8).forEach { act ->
+                    Text("• ${act.label}", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                }
+                if (plan.actions.size > 8) {
+                    Text("… +${plan.actions.size - 8} autre(s) action(s)", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                }
+                if (plan.rejectedCount > 0) {
+                    Text(
+                        "${plan.rejectedCount} action(s) invalide(s) ignorée(s) par sécurité.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.accentDanger,
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onApply,
+                    enabled = plan.actions.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accentSuccess),
+                    modifier = Modifier.weight(1f).testTag("ai_apply_plan_button"),
+                ) {
+                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Appliquer")
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("ai_dismiss_plan_button"),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Ignorer")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniScoreRow(
+    label: String,
+    activeSteps: Set<Int>,
+    activeColor: androidx.compose.ui.graphics.Color,
+) {
+    val tokens = PulseForgeTheme.tokens
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = tokens.textMuted, modifier = Modifier.width(38.dp))
+        for (i in 0 until 16) {
+            val on = i in activeSteps
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(10.dp)
+                    .background(
+                        color = if (on) activeColor else tokens.surface,
+                        shape = RoundedCornerShape(2.dp),
+                    ),
+            )
+        }
+    }
+}

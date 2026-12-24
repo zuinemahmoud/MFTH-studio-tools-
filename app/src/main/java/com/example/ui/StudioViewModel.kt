@@ -1,0 +1,1944 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.PulseForgeApp
+import com.example.ai.AiActionValidator
+import com.example.ai.AiEngine
+import com.example.ai.AiHistoryItem
+import com.example.ai.AiPlanResult
+import com.example.ai.AiProviderConfig
+import com.example.ai.AiProviderType
+import com.example.ai.ApiKeyVault
+import com.example.ai.CatalogModelFile
+import com.example.ai.DeviceAiCapability
+import com.example.ai.DeviceCapabilityInspector
+import com.example.ai.HfRepoSummary
+import com.example.ai.InstalledLocalModel
+import com.example.ai.LanAiEngine
+import com.example.ai.LanProbeResult
+import com.example.ai.LanServerConfig
+import com.example.ai.LocalBackendChoice
+import com.example.ai.LocalLlmEngine
+import com.example.ai.LocalModelCatalog
+import com.example.ai.LocalModelStore
+import com.example.ai.LocalRuntimeState
+import com.example.ai.LocalServerProtocol
+import com.example.ai.MicroLlmComposer
+import com.example.ai.MicroScoreMode
+import com.example.ai.ModelTransferProgress
+import com.example.ai.StudioAiContext
+import com.example.audio.AudioEngine
+import com.example.audio.AudioEngineStats
+import com.example.composer.StyleTemplate
+import com.example.composer.StyleTemplates
+import com.example.core.params.ParameterRegistry
+import com.example.data.ProjectRepository
+import com.example.data.ProjectSummary
+import com.example.data.SettingsStore
+import com.example.data.StudioSettings
+import com.example.live.LivePerformanceFx
+import com.example.live.LiveScene
+import com.example.live.LiveSceneController
+import com.example.library.AndroidAudioDecoder
+import com.example.library.AudioSampleProcessor
+import com.example.library.CreditItem
+import com.example.library.MicRecorder
+import com.example.library.SampleCategory
+import com.example.library.SampleDownloader
+import com.example.library.SampleItem
+import com.example.library.SampleLibraryEngine
+import com.example.library.SampleLicense
+import com.example.library.SampleSource
+import com.example.fx.AutomationPoint
+import com.example.fx.FxSlot
+import com.example.fx.FxType
+import com.example.fx.MacroSlot
+import com.example.fx.MixerBus
+import com.example.fx.MixerChannel
+import com.example.instruments.BassParams
+import com.example.instruments.BassPattern
+import com.example.instruments.BassPreset
+import com.example.instruments.BassStep
+import com.example.instruments.ModSlot
+import com.example.instruments.SynthParams
+import com.example.instruments.SynthPattern
+import com.example.instruments.SynthPreset
+import com.example.instruments.SynthStep
+import com.example.music.MusicTheory
+import com.example.sequencer.DrumKitType
+import com.example.sequencer.MAX_PATTERNS_PER_PROJECT
+import com.example.sequencer.MAX_STEPS
+import com.example.sequencer.MIN_BPM
+import com.example.sequencer.MAX_BPM
+import com.example.sequencer.MIN_STEPS
+import com.example.sequencer.PADS_PER_BANK
+import com.example.sequencer.PadParams
+import com.example.sequencer.PatternData
+import com.example.sequencer.ProjectState
+import com.example.sequencer.QuantizeAmount
+import com.example.sequencer.SequencerMath
+import com.example.sequencer.SongEntry
+import com.example.sequencer.StepData
+import com.example.sequencer.TimeSignature
+import com.example.sequencer.TrackData
+import com.example.sequencer.UndoRedoManager
+import com.example.sequencer.VelocityCurve
+import com.example.sequencer.defaultPadsForKit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class StudioDestination {
+    PADS,
+    CREATE,
+    SEQUENCER,
+    BASS,
+    SYNTH,
+    MIXER_FX,
+    LIVE,
+    LIBRARY,
+    AI,
+    PATTERNS,
+    DIAGNOSTIC,
+}
+
+data class StudioUiState(
+    val isLoading: Boolean = true,
+    val destination: StudioDestination = StudioDestination.PADS,
+    val project: ProjectState = ProjectState(id = "init", name = "PulseForge"),
+    val projects: List<ProjectSummary> = emptyList(),
+    val settings: StudioSettings = StudioSettings(),
+    val activeBank: Int = 0, // 0 = A, 1 = B
+    val selectedPadIndex: Int = 0,
+    val isRecording: Boolean = false,
+    val isAutomationRecording: Boolean = false,
+    val metronomeEnabled: Boolean = false,
+    val countInEnabled: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val undoLabel: String? = null,
+    val redoLabel: String? = null,
+    val historyEntries: List<String> = emptyList(),
+    val copiedTrack: TrackData? = null,
+    val editingPadIndex: Int? = null,
+    val editingStep: Pair<Int, Int>? = null, // (padIndex, stepIndex)
+    val showGuideDialog: Boolean = false,
+    val lastSongIndex: Int = 0,
+    val padHitCounters: Map<Int, Long> = emptyMap(),
+    val librarySamples: List<SampleItem> = emptyList(),
+    val libraryCredits: List<CreditItem> = emptyList(),
+    val isLibraryBusy: Boolean = false,
+    val aiMaskedKey: String? = null,
+    val isAiBusy: Boolean = false,
+    val pendingAiPlan: AiPlanResult? = null,
+    val pendingAiPrompt: String = "",
+    val aiHistory: List<AiHistoryItem> = emptyList(),
+    val lanProbeResult: LanProbeResult? = null,
+    val isProbingLan: Boolean = false,
+    val deviceAiCapability: DeviceAiCapability? = null,
+    val installedLocalModels: List<InstalledLocalModel> = emptyList(),
+    val localModelsDiskMb: Long = 0L,
+    val catalogFiles: List<CatalogModelFile> = LocalModelCatalog.curatedStarterModels,
+    val hfRepos: List<HfRepoSummary> = LocalModelCatalog.knownCommunityRepos,
+    val isLoadingCatalog: Boolean = false,
+    val selectedRepoId: String? = null,
+    val catalogError: String? = null,
+    val modelTransfer: ModelTransferProgress? = null,
+    val hfTokenMasked: String? = null,
+    val microScoreMode: MicroScoreMode = MicroScoreMode.COMPACT_SCORE,
+    val recommendedModelId: String = "litert-community/Qwen3-0.6B/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+    val lastDownloadError: String? = null,
+    val lastFailedCatalogItem: CatalogModelFile? = null,
+    val autoCatalogRefreshed: Boolean = false,
+    val activeStyleId: String? = null,
+    val activeLiveSceneIndex: Int? = null,
+    val activePerformanceFxId: String? = null,
+)
+
+class StudioViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as PulseForgeApp
+    private val audioEngine: AudioEngine = app.audioEngine
+    private val repository: ProjectRepository = app.repository
+    private val sampleLibrary: SampleLibraryEngine = app.sampleLibrary
+    private val apiKeyVault: ApiKeyVault = app.apiKeyVault
+    private val localModelStore: LocalModelStore = app.localModelStore
+    private val localLlmEngine: LocalLlmEngine = app.localLlmEngine
+    private val aiEngine: AiEngine = app.aiEngine
+    private val settingsStore: SettingsStore = app.settingsStore
+    private val micRecorder = MicRecorder(audioEngine.currentSampleRate)
+    private val undoRedo = UndoRedoManager()
+
+    val isMicRecording: StateFlow<Boolean> = micRecorder.isRecording
+    val micPeakLevel: StateFlow<Float> = micRecorder.peakLevel
+    val micDurationSec: StateFlow<Float> = micRecorder.durationSec
+    val localRuntimeState: StateFlow<LocalRuntimeState> = localLlmEngine.runtimeState
+
+    private val _uiState = MutableStateFlow(StudioUiState())
+    val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
+
+    val audioStats: StateFlow<AudioEngineStats> = audioEngine.stats
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val tapTimestamps = mutableListOf<Long>()
+    private var autoSaveJob: Job? = null
+    private var transferJob: Job? = null
+    private var lastAdvanceSeen = 0L
+    private var lastAutoStepSeen = -1
+    private var songRepeatCounter = 0
+    private var savedPerfMasterSlot: Pair<Int, FxSlot>? = null
+
+    init {
+        observeProjectsAndSettings()
+        observeSongAdvancement()
+        bootstrapSession()
+        refreshDeviceAiCapability()
+        refreshInstalledLocalModels()
+    }
+
+    private fun observeProjectsAndSettings() {
+        viewModelScope.launch {
+            repository.projects.collect { list ->
+                _uiState.update { it.copy(projects = list) }
+            }
+        }
+        viewModelScope.launch {
+            settingsStore.settings.collect { s ->
+                val provider = AiProviderType.fromId(s.aiProviderId)
+                val mask = if (provider in setOf(AiProviderType.GEMINI_COMPAT, AiProviderType.OPENAI_COMPAT)) {
+                    apiKeyVault.maskedPreview(provider.id)
+                } else null
+                val hfMask = apiKeyVault.maskedPreview(HF_TOKEN_KEY)
+                _uiState.update { it.copy(settings = s, aiMaskedKey = mask, hfTokenMasked = hfMask) }
+            }
+        }
+        viewModelScope.launch {
+            sampleLibrary.samples.collect { list ->
+                _uiState.update { it.copy(librarySamples = list) }
+            }
+        }
+        viewModelScope.launch {
+            sampleLibrary.credits.collect { list ->
+                _uiState.update { it.copy(libraryCredits = list) }
+            }
+        }
+    }
+
+    private fun observeSongAdvancement() {
+        viewModelScope.launch {
+            audioEngine.stats.collect { st ->
+                val count = st.patternAdvanceCount
+                if (count > lastAdvanceSeen) {
+                    lastAdvanceSeen = count
+                    handleBarCompleted()
+                }
+                if (st.isPlaying && st.currentStep != lastAutoStepSeen && st.currentStep >= 0) {
+                    lastAutoStepSeen = st.currentStep
+                    applyAutomationForStep(st.currentStep)
+                }
+            }
+        }
+    }
+
+    private fun applyAutomationForStep(step: Int) {
+        val state = _uiState.value
+        if (state.isAutomationRecording) return
+        val pts = state.project.automationPoints.filter { it.stepIndex == step }
+        if (pts.isEmpty()) return
+        var updated = state.project
+        pts.forEach { pt ->
+            updated = ParameterRegistry.applyNormalizedToProject(updated, pt.paramId, pt.value)
+        }
+        if (updated != state.project) {
+            _uiState.update { it.copy(project = updated) }
+            applyProjectToEngine(updated, reloadKit = false)
+        }
+    }
+
+    private fun bootstrapSession() {
+        viewModelScope.launch {
+            val s = settingsStore.settings.first()
+            audioEngine.setBufferFrames(s.bufferFrames)
+            audioEngine.setLowLatencyMode(s.lowLatencyMode)
+
+            val existingId = s.lastProjectId
+            val loaded = if (existingId != null) repository.loadProject(existingId) else null
+            val firstFromDb = loaded ?: repository.projects.first().firstOrNull()?.let { repository.loadProject(it.id) }
+            val project = firstFromDb ?: repository.ensureStarterProject()
+
+            settingsStore.setLastProjectId(project.id)
+            applyProjectToEngine(project, reloadKit = true)
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    project = project,
+                    settings = s,
+                )
+            }
+        }
+    }
+
+    private fun applyProjectToEngine(project: ProjectState, reloadKit: Boolean) {
+        if (reloadKit) {
+            viewModelScope.launch(Dispatchers.Default) {
+                audioEngine.loadKit(project.kitType)
+            }
+        }
+        audioEngine.setTempo(project.bpm)
+        audioEngine.setSwing(project.swingPercent)
+        audioEngine.setMasterGain(project.masterGain)
+        audioEngine.updatePads(project.pads)
+        audioEngine.updateBass(project.bassParams, project.bassPattern)
+        audioEngine.updateSynth(project.synthParams, project.synthPattern)
+        audioEngine.updateMixer(project.mixerChannels)
+        audioEngine.updateFxRack(project.fxRack)
+        project.activePattern?.let { audioEngine.updatePattern(it) }
+    }
+
+    private fun commitProjectChange(
+        description: String,
+        recordUndo: Boolean = true,
+        reloadKit: Boolean = false,
+        transform: (ProjectState) -> ProjectState,
+    ) {
+        val current = _uiState.value.project
+        val updated = transform(current).copy(updatedAtMs = System.currentTimeMillis())
+        if (updated == current) return
+        if (recordUndo) {
+            undoRedo.push(current, description)
+        }
+        syncUndoState(updated)
+        applyProjectToEngine(updated, reloadKit = reloadKit)
+        scheduleAutoSave(updated)
+    }
+
+    private fun syncUndoState(project: ProjectState) {
+        _uiState.update {
+            it.copy(
+                project = project,
+                canUndo = undoRedo.canUndo,
+                canRedo = undoRedo.canRedo,
+                undoLabel = undoRedo.undoLabel,
+                redoLabel = undoRedo.redoLabel,
+                historyEntries = undoRedo.historyEntries(),
+            )
+        }
+    }
+
+    private fun scheduleAutoSave(project: ProjectState) {
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(350L)
+            repository.saveProject(project)
+        }
+    }
+
+    fun navigate(destination: StudioDestination) {
+        _uiState.update { it.copy(destination = destination) }
+    }
+
+    fun setBank(bank: Int) {
+        val safe = bank.coerceIn(0, 1)
+        _uiState.update {
+            val offset = safe * PADS_PER_BANK
+            val newSelected = if (it.selectedPadIndex in offset until offset + PADS_PER_BANK) {
+                it.selectedPadIndex
+            } else {
+                offset
+            }
+            it.copy(activeBank = safe, selectedPadIndex = newSelected)
+        }
+    }
+
+    fun selectPad(padIndex: Int) {
+        _uiState.update { it.copy(selectedPadIndex = padIndex.coerceIn(0, 31)) }
+    }
+
+    // ---- Transport ----
+
+    fun togglePlay() {
+        val playing = audioStats.value.isPlaying
+        if (playing) {
+            audioEngine.setPlaying(false)
+            _uiState.update { it.copy(isRecording = false) }
+        } else {
+            val wantCountIn = _uiState.value.countInEnabled
+            audioEngine.setPlaying(true, withCountIn = wantCountIn)
+        }
+    }
+
+    fun stopTransport() {
+        audioEngine.stopAndReset()
+        songRepeatCounter = 0
+        _uiState.update { it.copy(isRecording = false, lastSongIndex = 0) }
+    }
+
+    fun toggleRecord() {
+        val nowRec = !_uiState.value.isRecording
+        _uiState.update { it.copy(isRecording = nowRec) }
+        if (nowRec && !audioStats.value.isPlaying) {
+            audioEngine.setPlaying(true, withCountIn = _uiState.value.countInEnabled)
+        }
+    }
+
+    fun panic() {
+        restorePerfMasterSlotIfNeeded()
+        audioEngine.panic()
+        _uiState.update { it.copy(isRecording = false, activePerformanceFxId = null) }
+    }
+
+    fun clearClip() {
+        audioEngine.clearClipIndicator()
+    }
+
+    fun setBpm(bpm: Int) {
+        val safe = bpm.coerceIn(MIN_BPM, MAX_BPM)
+        commitProjectChange("Tempo : $safe BPM") { it.copy(bpm = safe) }
+    }
+
+    fun tapTempo() {
+        val now = System.currentTimeMillis()
+        if (tapTimestamps.isNotEmpty() && now - tapTimestamps.last() > 2200L) {
+            tapTimestamps.clear()
+        }
+        tapTimestamps.add(now)
+        if (tapTimestamps.size > 6) tapTimestamps.removeAt(0)
+        SequencerMath.computeTapBpm(tapTimestamps)?.let { setBpm(it) }
+    }
+
+    fun setSwing(swing: Int) {
+        val safe = swing.coerceIn(50, 75)
+        commitProjectChange("Swing : $safe%") { it.copy(swingPercent = safe) }
+    }
+
+    fun setMasterGain(gain: Float) {
+        val safe = gain.coerceIn(0f, 1.2f)
+        commitProjectChange("Master : ${(safe * 100).toInt()}%", recordUndo = false) {
+            it.copy(masterGain = safe)
+        }
+    }
+
+    fun toggleMetronome() {
+        val next = !_uiState.value.metronomeEnabled
+        audioEngine.setMetronomeEnabled(next)
+        _uiState.update { it.copy(metronomeEnabled = next) }
+    }
+
+    fun toggleCountIn() {
+        val next = !_uiState.value.countInEnabled
+        audioEngine.setCountInEnabled(next)
+        _uiState.update { it.copy(countInEnabled = next) }
+    }
+
+    fun toggleSongMode() {
+        val chain = _uiState.value.project.songChain
+        if (!_uiState.value.project.songMode && chain.isEmpty()) {
+            _messages.tryEmit("Ajoutez d'abord des patterns à la chaîne Morceau.")
+            return
+        }
+        commitProjectChange("Mode Morceau", recordUndo = false) {
+            it.copy(songMode = !it.songMode)
+        }
+        songRepeatCounter = 0
+        _uiState.update { it.copy(lastSongIndex = 0) }
+    }
+
+    private fun handleBarCompleted() {
+        val state = _uiState.value
+        val project = state.project
+        if (!project.songMode || project.songChain.isEmpty()) return
+        val curIdx = state.lastSongIndex.coerceIn(0, project.songChain.lastIndex)
+        val entry = project.songChain[curIdx]
+        songRepeatCounter++
+        if (songRepeatCounter >= entry.repeats.coerceAtLeast(1)) {
+            songRepeatCounter = 0
+            val nextIdx = (curIdx + 1) % project.songChain.size
+            val nextPatternId = project.songChain[nextIdx].patternId
+            if (project.patterns.any { it.id == nextPatternId }) {
+                val updated = project.copy(activePatternId = nextPatternId)
+                updated.activePattern?.let { audioEngine.updatePattern(it) }
+                _uiState.update { it.copy(project = updated, lastSongIndex = nextIdx) }
+            }
+        }
+    }
+
+    // ---- Undo / Redo ----
+
+    fun undo() {
+        val res = undoRedo.undo(_uiState.value.project) ?: return
+        val (prev, desc) = res
+        syncUndoState(prev)
+        applyProjectToEngine(prev, reloadKit = prev.kitType != _uiState.value.project.kitType)
+        scheduleAutoSave(prev)
+        _messages.tryEmit("Annulé : $desc")
+    }
+
+    fun redo() {
+        val res = undoRedo.redo(_uiState.value.project) ?: return
+        val (next, desc) = res
+        syncUndoState(next)
+        applyProjectToEngine(next, reloadKit = next.kitType != _uiState.value.project.kitType)
+        scheduleAutoSave(next)
+        _messages.tryEmit("Rétabli : $desc")
+    }
+
+    // ---- Pads ----
+
+    fun hitPad(padIndex: Int, rawVelocity: Float) {
+        val curved = _uiState.value.settings.velocityCurve.apply(rawVelocity)
+        audioEngine.triggerPad(padIndex, curved)
+        val hitTime = System.nanoTime()
+        _uiState.update {
+            val map = it.padHitCounters.toMutableMap()
+            map[padIndex] = hitTime
+            it.copy(selectedPadIndex = padIndex, padHitCounters = map)
+        }
+
+        // Enregistrement en direct si REC + lecture active (hors décompte)
+        val stats = audioStats.value
+        if (_uiState.value.isRecording && stats.isPlaying && !stats.isCountingIn) {
+            val project = _uiState.value.project
+            val pat = project.activePattern ?: return
+            val track = pat.track(padIndex)
+            val quantize = QuantizeAmount.fromPercent(_uiState.value.settings.quantizePercent)
+            val calibrationSteps = (_uiState.value.settings.calibrationMs / 1000.0) *
+                (project.bpm * pat.timeSignature.stepsPerBeat / 60.0)
+            val adjustedStep = audioEngine.exactStepPosition() - calibrationSteps
+            val (stepIdx, micro) = SequencerMath.quantizeHit(adjustedStep, track.safeLength, quantize)
+            val padName = project.pads.getOrNull(padIndex)?.shortName ?: "Pad ${padIndex + 1}"
+            updateActivePattern("Enregistrement live : $padName", recordUndo = true) { p ->
+                val trk = p.track(padIndex)
+                val updatedSteps = trk.steps.map { st ->
+                    if (st.index == stepIdx) {
+                        st.copy(active = true, velocity = curved, microOffset = micro)
+                    } else {
+                        st
+                    }
+                }
+                replaceTrack(p, trk.copy(steps = updatedSteps))
+            }
+        }
+    }
+
+    fun selectKit(kit: DrumKitType) {
+        val currentPads = _uiState.value.project.pads
+        val defaults = defaultPadsForKit(kit)
+        val updatedPads = defaults.mapIndexed { idx, def ->
+            val prev = currentPads.getOrNull(idx)
+            if (prev != null) {
+                prev.copy(name = def.name, shortName = def.shortName)
+            } else {
+                def
+            }
+        }
+        commitProjectChange("Kit : ${kit.id.uppercase()}", reloadKit = true) {
+            it.copy(kitType = kit, pads = updatedPads)
+        }
+    }
+
+    fun openPadEditor(padIndex: Int) {
+        _uiState.update { it.copy(editingPadIndex = padIndex, selectedPadIndex = padIndex) }
+    }
+
+    fun closePadEditor() {
+        _uiState.update { it.copy(editingPadIndex = null) }
+    }
+
+    fun updatePadParam(padIndex: Int, key: String, value: Float, recordUndo: Boolean = false) {
+        val padName = _uiState.value.project.pads.getOrNull(padIndex)?.shortName ?: "P$padIndex"
+        commitProjectChange("Réglage $padName", recordUndo = recordUndo) { proj ->
+            val pads = proj.pads.mapIndexed { i, p ->
+                if (i == padIndex) ParameterRegistry.applyToPad(p, key, value) else p
+            }
+            proj.copy(pads = pads)
+        }
+    }
+
+    fun togglePadMute(padIndex: Int) {
+        val cur = _uiState.value.project.pads.getOrNull(padIndex)?.muted ?: false
+        updatePadParam(padIndex, "muted", if (cur) 0f else 1f, recordUndo = false)
+    }
+
+    fun togglePadSolo(padIndex: Int) {
+        val cur = _uiState.value.project.pads.getOrNull(padIndex)?.solo ?: false
+        updatePadParam(padIndex, "solo", if (cur) 0f else 1f, recordUndo = false)
+    }
+
+    // ---- Séquenceur ----
+
+    private fun updateActivePattern(
+        description: String,
+        recordUndo: Boolean = true,
+        transform: (PatternData) -> PatternData,
+    ) {
+        commitProjectChange(description, recordUndo = recordUndo) { proj ->
+            val active = proj.activePattern ?: return@commitProjectChange proj
+            val updatedPat = transform(active)
+            proj.copy(
+                patterns = proj.patterns.map { if (it.id == active.id) updatedPat else it },
+            )
+        }
+    }
+
+    private fun replaceTrack(pattern: PatternData, updated: TrackData): PatternData =
+        pattern.copy(
+            tracks = pattern.tracks.map { if (it.padIndex == updated.padIndex) updated else it },
+        )
+
+    fun setStepActive(padIndex: Int, stepIndex: Int, active: Boolean) {
+        val pat = _uiState.value.project.activePattern ?: return
+        if (pat.track(padIndex).stepAt(stepIndex).active == active) return
+        val name = _uiState.value.project.pads.getOrNull(padIndex)?.shortName ?: "P$padIndex"
+        val verb = if (active) "ajouté" else "retiré"
+        updateActivePattern("$name : pas ${stepIndex + 1} $verb") { p ->
+            val trk = p.track(padIndex)
+            val steps = trk.steps.map { st ->
+                if (st.index == stepIndex) st.copy(active = active) else st
+            }
+            replaceTrack(p, trk.copy(steps = steps))
+        }
+    }
+
+    fun toggleStep(padIndex: Int, stepIndex: Int) {
+        val pat = _uiState.value.project.activePattern ?: return
+        val cur = pat.track(padIndex).stepAt(stepIndex).active
+        setStepActive(padIndex, stepIndex, !cur)
+    }
+
+    fun openStepDetail(padIndex: Int, stepIndex: Int) {
+        _uiState.update { it.copy(editingStep = padIndex to stepIndex, selectedPadIndex = padIndex) }
+    }
+
+    fun closeStepDetail() {
+        _uiState.update { it.copy(editingStep = null) }
+    }
+
+    fun updateStepDetail(padIndex: Int, stepIndex: Int, step: StepData) {
+        val name = _uiState.value.project.pads.getOrNull(padIndex)?.shortName ?: "P$padIndex"
+        updateActivePattern("$name : pas ${stepIndex + 1} modifié") { p ->
+            val trk = p.track(padIndex)
+            val steps = trk.steps.map { st -> if (st.index == stepIndex) step else st }
+            replaceTrack(p, trk.copy(steps = steps))
+        }
+    }
+
+    fun setPatternLength(length: Int) {
+        val safe = length.coerceIn(MIN_STEPS, MAX_STEPS)
+        updateActivePattern("Longueur pattern : $safe pas") { p ->
+            p.copy(lengthSteps = safe)
+        }
+    }
+
+    fun setTrackLength(padIndex: Int, length: Int) {
+        val safe = length.coerceIn(MIN_STEPS, MAX_STEPS)
+        val name = _uiState.value.project.pads.getOrNull(padIndex)?.shortName ?: "P$padIndex"
+        updateActivePattern("Longueur $name : $safe pas") { p ->
+            replaceTrack(p, p.track(padIndex).copy(lengthSteps = safe))
+        }
+    }
+
+    fun setTimeSignature(sig: TimeSignature) {
+        updateActivePattern("Signature : ${sig.displayLabel()}") { p ->
+            val newLen = sig.defaultBarSteps
+            p.copy(timeSignature = sig, lengthSteps = newLen)
+        }
+    }
+
+    fun copyTrack(padIndex: Int) {
+        val pat = _uiState.value.project.activePattern ?: return
+        val trk = pat.track(padIndex)
+        _uiState.update { it.copy(copiedTrack = trk) }
+        _messages.tryEmit("Piste copiée")
+    }
+
+    fun pasteTrack(padIndex: Int) {
+        val copied = _uiState.value.copiedTrack ?: return
+        val name = _uiState.value.project.pads.getOrNull(padIndex)?.shortName ?: "P$padIndex"
+        updateActivePattern("Piste $name collée") { p ->
+            replaceTrack(p, copied.copy(padIndex = padIndex))
+        }
+        _messages.tryEmit("Piste collée")
+    }
+
+    fun duplicateTrack(padIndex: Int) {
+        val name = _uiState.value.project.pads.getOrNull(padIndex)?.shortName ?: "P$padIndex"
+        updateActivePattern("Piste $name dupliquée") { p ->
+            replaceTrack(p, SequencerMath.duplicateTrackHalf(p.track(padIndex)))
+        }
+    }
+
+    fun shiftTrack(padIndex: Int, delta: Int) {
+        val name = _uiState.value.project.pads.getOrNull(padIndex)?.shortName ?: "P$padIndex"
+        updateActivePattern("Piste $name décalée") { p ->
+            replaceTrack(p, SequencerMath.shiftTrack(p.track(padIndex), delta))
+        }
+    }
+
+    fun reverseTrack(padIndex: Int) {
+        val name = _uiState.value.project.pads.getOrNull(padIndex)?.shortName ?: "P$padIndex"
+        updateActivePattern("Piste $name inversée") { p ->
+            replaceTrack(p, SequencerMath.reverseTrack(p.track(padIndex)))
+        }
+    }
+
+    fun clearTrack(padIndex: Int) {
+        val name = _uiState.value.project.pads.getOrNull(padIndex)?.shortName ?: "P$padIndex"
+        updateActivePattern("Piste $name vidée") { p ->
+            replaceTrack(p, SequencerMath.clearTrack(p.track(padIndex)))
+        }
+    }
+
+    fun clearPattern() {
+        updateActivePattern("Pattern vidé") { p ->
+            p.copy(tracks = p.tracks.map { SequencerMath.clearTrack(it) })
+        }
+    }
+
+    // ---- Patterns & Song Mode ----
+
+    fun selectPattern(patternId: String) {
+        val proj = _uiState.value.project
+        val target = proj.patterns.firstOrNull { it.id == patternId } ?: return
+        val updated = proj.copy(activePatternId = target.id)
+        audioEngine.updatePattern(target)
+        _uiState.update { it.copy(project = updated) }
+        scheduleAutoSave(updated)
+    }
+
+    fun createPattern() {
+        val proj = _uiState.value.project
+        if (proj.patterns.size >= MAX_PATTERNS_PER_PROJECT) {
+            _messages.tryEmit("Limite de 64 patterns atteinte.")
+            return
+        }
+        val num = proj.patterns.size + 1
+        val newPat = PatternData(
+            id = UUID.randomUUID().toString(),
+            name = "Pattern $num",
+            orderIndex = proj.patterns.size,
+            lengthSteps = proj.activePattern?.lengthSteps ?: 16,
+            timeSignature = proj.activePattern?.timeSignature ?: TimeSignature(),
+        )
+        commitProjectChange("Nouveau pattern $num") {
+            it.copy(patterns = it.patterns + newPat, activePatternId = newPat.id)
+        }
+    }
+
+    fun duplicatePattern(patternId: String) {
+        val proj = _uiState.value.project
+        if (proj.patterns.size >= MAX_PATTERNS_PER_PROJECT) return
+        val src = proj.patterns.firstOrNull { it.id == patternId } ?: return
+        val copy = src.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${src.name} (copie)",
+            orderIndex = proj.patterns.size,
+        )
+        commitProjectChange("Dupliquer ${src.name}") {
+            it.copy(patterns = it.patterns + copy, activePatternId = copy.id)
+        }
+    }
+
+    fun renamePattern(patternId: String, newName: String) {
+        val trimmed = newName.trim().ifEmpty { return }
+        commitProjectChange("Renommer pattern") { p ->
+            p.copy(patterns = p.patterns.map { if (it.id == patternId) it.copy(name = trimmed) else it })
+        }
+    }
+
+    fun deletePattern(patternId: String) {
+        val proj = _uiState.value.project
+        if (proj.patterns.size <= 1) {
+            _messages.tryEmit("Au moins un pattern doit rester dans le projet.")
+            return
+        }
+        commitProjectChange("Supprimer pattern") { p ->
+            val remaining = p.patterns.filterNot { it.id == patternId }
+            val newActive = if (p.activePatternId == patternId) remaining.first().id else p.activePatternId
+            val cleanedChain = p.songChain.filterNot { it.patternId == patternId }
+            p.copy(patterns = remaining, activePatternId = newActive, songChain = cleanedChain)
+        }
+    }
+
+    fun addPatternToSong(patternId: String) {
+        commitProjectChange("Ajout à la chaîne Morceau") { p ->
+            val entry = SongEntry(
+                id = UUID.randomUUID().toString(),
+                patternId = patternId,
+                orderIndex = p.songChain.size,
+                repeats = 1,
+            )
+            p.copy(songChain = p.songChain + entry)
+        }
+    }
+
+    fun removeSongEntry(entryId: String) {
+        commitProjectChange("Retrait de la chaîne Morceau") { p ->
+            val cleaned = p.songChain.filterNot { it.id == entryId }
+            p.copy(songChain = cleaned, songMode = if (cleaned.isEmpty()) false else p.songMode)
+        }
+    }
+
+    fun cycleSongEntryRepeats(entryId: String) {
+        commitProjectChange("Répétitions morceau") { p ->
+            p.copy(
+                songChain = p.songChain.map {
+                    if (it.id == entryId) it.copy(repeats = if (it.repeats >= 4) 1 else it.repeats + 1) else it
+                },
+            )
+        }
+    }
+
+    fun clearSongChain() {
+        commitProjectChange("Chaîne Morceau vidée") { p ->
+            p.copy(songChain = emptyList(), songMode = false)
+        }
+    }
+
+    // ---- Projets ----
+
+    fun createNewProject(name: String, kit: DrumKitType) {
+        viewModelScope.launch {
+            val blank = repository.createBlankProject(name, kit)
+            repository.saveProject(blank)
+            settingsStore.setLastProjectId(blank.id)
+            undoRedo.clear()
+            syncUndoState(blank)
+            applyProjectToEngine(blank, reloadKit = true)
+            _messages.tryEmit("Projet « ${blank.name} » créé")
+        }
+    }
+
+    fun loadProject(projectId: String) {
+        viewModelScope.launch {
+            val loaded = repository.loadProject(projectId) ?: return@launch
+            settingsStore.setLastProjectId(loaded.id)
+            undoRedo.clear()
+            syncUndoState(loaded)
+            applyProjectToEngine(loaded, reloadKit = true)
+            _messages.tryEmit("Projet « ${loaded.name} » chargé")
+        }
+    }
+
+    fun renameCurrentProject(newName: String) {
+        val trimmed = newName.trim().ifEmpty { return }
+        commitProjectChange("Projet renommé", recordUndo = false) { it.copy(name = trimmed) }
+    }
+
+    fun deleteProject(projectId: String) {
+        viewModelScope.launch {
+            if (_uiState.value.projects.size <= 1) {
+                _messages.tryEmit("Au moins un projet local doit rester.")
+                return@launch
+            }
+            repository.deleteProject(projectId)
+            if (_uiState.value.project.id == projectId) {
+                val fallback = _uiState.value.projects.firstOrNull { it.id != projectId }
+                if (fallback != null) loadProject(fallback.id)
+            }
+        }
+    }
+
+    // ---- Réglages Phase 1 / Diagnostic ----
+
+    fun setBufferFrames(frames: Int) {
+        viewModelScope.launch {
+            settingsStore.setBufferFrames(frames)
+            audioEngine.setBufferFrames(frames)
+        }
+    }
+
+    fun setLowLatencyMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setLowLatency(enabled)
+            audioEngine.setLowLatencyMode(enabled)
+        }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setHaptics(enabled) }
+    }
+
+    fun setVelocityCurve(curve: VelocityCurve) {
+        viewModelScope.launch { settingsStore.setVelocityCurve(curve) }
+    }
+
+    fun setCalibrationMs(ms: Int) {
+        viewModelScope.launch { settingsStore.setCalibrationMs(ms) }
+    }
+
+    fun setQuantizePercent(pct: Int) {
+        viewModelScope.launch { settingsStore.setQuantizePercent(pct) }
+    }
+
+    fun resetUnderruns() {
+        audioEngine.resetUnderrunCounter()
+    }
+
+    fun setShowGuide(show: Boolean) {
+        _uiState.update { it.copy(showGuideDialog = show) }
+    }
+
+    fun dismissOnboardingBanner() {
+        viewModelScope.launch { settingsStore.setOnboardingDismissed(true) }
+    }
+
+    fun onAppBackground() {
+        // Sauvegarde immédiate lors du passage en arrière-plan
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveProject(_uiState.value.project)
+        }
+    }
+
+    // ---- Phase 2 : Basse monophonique ----
+
+    fun selectBassPreset(preset: BassPreset) {
+        val bp = _uiState.value.project.bassParams
+        val next = preset.params(bp.rootNote, bp.scale)
+        commitProjectChange("Preset basse : ${preset.label}") { it.copy(bassParams = next) }
+    }
+
+    fun updateBassParams(recordUndo: Boolean = false, transform: (BassParams) -> BassParams) {
+        commitProjectChange("Réglage basse", recordUndo = recordUndo) {
+            it.copy(bassParams = transform(it.bassParams))
+        }
+    }
+
+    fun toggleBassStep(stepIndex: Int) {
+        commitProjectChange("Basse : pas ${stepIndex + 1}") { proj ->
+            val bp = proj.bassPattern
+            val steps = bp.steps.map { s ->
+                if (s.index == stepIndex) s.copy(active = !s.active) else s
+            }
+            proj.copy(bassPattern = bp.copy(steps = steps))
+        }
+    }
+
+    fun updateBassStep(step: BassStep) {
+        commitProjectChange("Basse : note pas ${step.index + 1}") { proj ->
+            val bp = proj.bassPattern
+            val steps = bp.steps.map { s -> if (s.index == step.index) step else s }
+            proj.copy(bassPattern = bp.copy(steps = steps))
+        }
+    }
+
+    fun bassNoteOn(midiNote: Int, centsOffset: Float = 0f, accent: Boolean = false, slide: Boolean = false) {
+        val params = _uiState.value.project.bassParams
+        val (m, c) = if (params.scaleLock) {
+            MusicTheory.quantizeMidiToScale(midiNote, params.rootNote, params.scale)
+        } else {
+            midiNote to centsOffset
+        }
+        audioEngine.bassNoteOn(m, c, if (accent) 1f else 0.85f, accent, slide)
+    }
+
+    fun bassNoteOff() {
+        audioEngine.bassNoteOff()
+    }
+
+    fun bassFollowDrums() {
+        val proj = _uiState.value.project
+        val drumPat = proj.activePattern ?: return
+        val kickTrack = drumPat.track(0)
+        val bp = proj.bassParams
+        val rootMidi = 36 + bp.rootNote
+        val (fifthMidi, fifthCents) = MusicTheory.scaleDegreeToMidiCents(bp.rootNote, bp.scale, 2, 4)
+        val (thirdMidi, thirdCents) = MusicTheory.scaleDegreeToMidiCents(bp.rootNote, bp.scale, 2, 2)
+        val newSteps = MutableList(MAX_STEPS) { idx ->
+            val kickOn = idx < kickTrack.safeLength && kickTrack.stepAt(idx).active
+            if (kickOn) {
+                val (m, c) = when (idx % 16) {
+                    0, 8 -> rootMidi to 0f
+                    6, 14 -> fifthMidi to fifthCents
+                    else -> thirdMidi to thirdCents
+                }
+                BassStep(
+                    index = idx,
+                    active = true,
+                    midiNote = m,
+                    centsOffset = c,
+                    velocity = if (idx % 8 == 0) 0.96f else 0.80f,
+                    accent = idx % 8 == 0,
+                    slide = idx % 6 == 0 && idx > 0,
+                    gateSteps = 0.9f,
+                )
+            } else {
+                BassStep(index = idx)
+            }
+        }
+        commitProjectChange("Basse : suit la batterie") {
+            it.copy(bassPattern = BassPattern(drumPat.safeLength, newSteps))
+        }
+        _messages.tryEmit("Ligne de basse calée sur le Kick")
+    }
+
+    fun bassFollowChords() {
+        val proj = _uiState.value.project
+        val sPat = proj.synthPattern
+        val bp = proj.bassParams
+        val newSteps = MutableList(MAX_STEPS) { idx ->
+            val ss = sPat.stepAt(idx)
+            if (ss.active) {
+                val (m, c) = MusicTheory.scaleDegreeToMidiCents(bp.rootNote, bp.scale, 2, ss.chordDegree)
+                BassStep(
+                    index = idx,
+                    active = true,
+                    midiNote = m,
+                    centsOffset = c,
+                    velocity = 0.9f,
+                    accent = true,
+                    slide = false,
+                    gateSteps = ss.gateSteps.coerceIn(0.8f, 4f),
+                )
+            } else {
+                BassStep(index = idx)
+            }
+        }
+        commitProjectChange("Basse : suit les accords") {
+            it.copy(bassPattern = BassPattern(sPat.safeLength, newSteps))
+        }
+        _messages.tryEmit("Ligne de basse alignée sur les accords du synthé")
+    }
+
+    // ---- Phase 2 : Synthé polyphonique 8 voix ----
+
+    fun selectSynthPreset(preset: SynthPreset) {
+        val sp = _uiState.value.project.synthParams
+        val next = preset.params(sp.rootNote, sp.scale)
+        commitProjectChange("Preset synthé : ${preset.label}") { it.copy(synthParams = next) }
+    }
+
+    fun updateSynthParams(recordUndo: Boolean = false, transform: (SynthParams) -> SynthParams) {
+        commitProjectChange("Réglage synthé", recordUndo = recordUndo) {
+            it.copy(synthParams = transform(it.synthParams))
+        }
+    }
+
+    fun updateSynthModSlot(index: Int, slot: ModSlot) {
+        updateSynthParams(recordUndo = true) { sp ->
+            val updated = sp.modSlots.toMutableList()
+            while (updated.size < 3) updated.add(ModSlot())
+            updated[index] = slot
+            sp.copy(modSlots = updated)
+        }
+    }
+
+    fun toggleSynthStep(stepIndex: Int) {
+        commitProjectChange("Synthé : pas ${stepIndex + 1}") { proj ->
+            val sp = proj.synthPattern
+            val steps = sp.steps.map { s ->
+                if (s.index == stepIndex) s.copy(active = !s.active) else s
+            }
+            proj.copy(synthPattern = sp.copy(steps = steps))
+        }
+    }
+
+    fun setSynthStepDegree(stepIndex: Int, degree: Int) {
+        commitProjectChange("Synthé : accord pas ${stepIndex + 1}") { proj ->
+            val sp = proj.synthPattern
+            val steps = sp.steps.map { s ->
+                if (s.index == stepIndex) s.copy(active = true, chordDegree = degree) else s
+            }
+            proj.copy(synthPattern = sp.copy(steps = steps))
+        }
+    }
+
+    fun synthNoteOn(midiNote: Int, centsOffset: Float = 0f, velocity: Float = 0.8f) {
+        audioEngine.synthNoteOn(midiNote, centsOffset, velocity)
+    }
+
+    fun synthNoteOff(midiNote: Int) {
+        audioEngine.synthNoteOff(midiNote)
+    }
+
+    fun synthPlayChord(degree: Int, includeSeventh: Boolean = false) {
+        val sp = _uiState.value.project.synthParams
+        val chord = MusicTheory.buildChord(sp.rootNote, sp.scale, 3, degree, includeSeventh)
+        chord.forEach { (m, c) -> audioEngine.synthNoteOn(m, c, 0.78f) }
+    }
+
+    fun synthReleaseChord(degree: Int, includeSeventh: Boolean = false) {
+        val sp = _uiState.value.project.synthParams
+        val chord = MusicTheory.buildChord(sp.rootNote, sp.scale, 3, degree, includeSeventh)
+        chord.forEach { (m, _) -> audioEngine.synthNoteOff(m) }
+    }
+
+    fun synthReleaseAll() {
+        audioEngine.synthReleaseAll()
+    }
+
+    // ---- Phase 2 : Mixeur, 14 Effets, 8 Macros & Automation ----
+
+    fun updateMixerChannel(bus: MixerBus, transform: (MixerChannel) -> MixerChannel) {
+        commitProjectChange("Mixeur : ${bus.label}", recordUndo = false) { proj ->
+            val updated = proj.mixerChannels.map { if (it.bus == bus) transform(it) else it }
+            val masterVol = updated.firstOrNull { it.bus == MixerBus.MASTER }?.volume ?: proj.masterGain
+            proj.copy(mixerChannels = updated, masterGain = masterVol)
+        }
+    }
+
+    fun updateFxSlot(bus: MixerBus, slotIndex: Int, transform: (FxSlot) -> FxSlot) {
+        commitProjectChange("FX ${bus.label}", recordUndo = false) { proj ->
+            val currentList = proj.fxRack[bus].orEmpty()
+            val updatedList = currentList.mapIndexed { i, sl -> if (i == slotIndex) transform(sl) else sl }
+            val newRack = proj.fxRack.toMutableMap()
+            newRack[bus] = updatedList
+            proj.copy(fxRack = newRack)
+        }
+    }
+
+    fun changeFxType(bus: MixerBus, slotIndex: Int, type: FxType) {
+        updateFxSlot(bus, slotIndex) {
+            it.copy(
+                type = type,
+                p1 = type.defaultP1,
+                p2 = type.defaultP2,
+                presetIndex = 0,
+                bypass = false,
+            )
+        }
+    }
+
+    fun moveFxSlot(bus: MixerBus, slotIndex: Int, delta: Int) {
+        val currentList = _uiState.value.project.fxRack[bus].orEmpty()
+        val target = slotIndex + delta
+        if (target !in currentList.indices) return
+        commitProjectChange("Ordre FX ${bus.label}") { proj ->
+            val list = proj.fxRack[bus].orEmpty().toMutableList()
+            val item = list.removeAt(slotIndex)
+            list.add(target, item)
+            val newRack = proj.fxRack.toMutableMap()
+            newRack[bus] = list
+            proj.copy(fxRack = newRack)
+        }
+    }
+
+    fun toggleAutomationRecording() {
+        val next = !_uiState.value.isAutomationRecording
+        _uiState.update { it.copy(isAutomationRecording = next) }
+        if (next) _messages.tryEmit("Enregistrement automation actif : tournez une macro en lecture.")
+    }
+
+    fun setMacroTarget(index: Int, paramId: String, label: String) {
+        commitProjectChange("Assignation Macro ${index + 1}") { proj ->
+            proj.copy(
+                macros = proj.macros.map { m ->
+                    if (m.index == index) m.copy(targetParamId = paramId, label = label) else m
+                },
+            )
+        }
+    }
+
+    fun setMacroValue(index: Int, normValue: Float) {
+        val safe = normValue.coerceIn(0f, 1f)
+        val state = _uiState.value
+        val macro = state.project.macros.firstOrNull { it.index == index } ?: return
+        val targetId = macro.targetParamId
+        val statsNow = audioStats.value
+
+        commitProjectChange("Macro ${macro.label}", recordUndo = false) { proj ->
+            val withMacro = proj.copy(
+                macros = proj.macros.map { m -> if (m.index == index) m.copy(value = safe) else m },
+            )
+            val withTarget = if (targetId.isNotBlank()) {
+                ParameterRegistry.applyNormalizedToProject(withMacro, targetId, safe)
+            } else {
+                withMacro
+            }
+            if (state.isAutomationRecording && statsNow.isPlaying && statsNow.currentStep >= 0 && targetId.isNotBlank()) {
+                val filtered = withTarget.automationPoints.filterNot {
+                    it.stepIndex == statsNow.currentStep && it.paramId == targetId
+                }
+                withTarget.copy(
+                    automationPoints = filtered + AutomationPoint(statsNow.currentStep, targetId, safe),
+                )
+            } else {
+                withTarget
+            }
+        }
+    }
+
+    fun clearAutomation() {
+        commitProjectChange("Automation effacée") { it.copy(automationPoints = emptyList()) }
+        _messages.tryEmit("Points d'automation effacés")
+    }
+
+    // --- Phase 3 : Bibliothèque de samples, import, micro & HTTPS ---
+
+    fun importSamplesFromUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _uiState.update { it.copy(isLibraryBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var imported = 0
+            var failed = 0
+            val sr = audioEngine.currentSampleRate
+            for (uri in uris) {
+                try {
+                    val res = AndroidAudioDecoder.decodeFromUri(app, uri, sr)
+                    val cat = AudioSampleProcessor.guessCategory(res.name)
+                    sampleLibrary.saveSamplePcm(
+                        name = res.name,
+                        pcm = res.pcmMono,
+                        sampleRate = res.sampleRate,
+                        category = cat,
+                        source = SampleSource.LOCAL_IMPORT,
+                        license = SampleLicense.USER_OWNED,
+                    )
+                    imported++
+                } catch (_: Throwable) {
+                    failed++
+                }
+            }
+            _uiState.update { it.copy(isLibraryBusy = false) }
+            val msg = when {
+                imported > 0 && failed == 0 -> "$imported sample(s) importé(s)."
+                imported > 0 && failed > 0 -> "$imported importé(s), $failed refusé(s) (format non supporté)."
+                else -> "Échec de l'import audio (WAV/FLAC/OGG/MP3/M4A requis)."
+            }
+            _messages.tryEmit(msg)
+        }
+    }
+
+    fun startMicRecording() {
+        val result = micRecorder.start()
+        result.onFailure { err ->
+            _messages.tryEmit(err.message ?: "Impossible de démarrer le micro.")
+        }
+    }
+
+    fun stopMicRecording(name: String, autoTrim: Boolean, normalize: Boolean) {
+        val rawPcm = micRecorder.stopAndGetPcm()
+        if (name.isBlank() || rawPcm.size < 256) {
+            if (name.isNotBlank()) _messages.tryEmit("Enregistrement trop court.")
+            return
+        }
+        _uiState.update { it.copy(isLibraryBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                var processed = if (autoTrim) AudioSampleProcessor.trimSilence(rawPcm) else rawPcm
+                if (normalize) processed = AudioSampleProcessor.normalizePeak(processed)
+                sampleLibrary.saveSamplePcm(
+                    name = name,
+                    pcm = processed,
+                    sampleRate = audioEngine.currentSampleRate,
+                    category = SampleCategory.VOCAL,
+                    source = SampleSource.MIC_RECORDING,
+                    license = SampleLicense.USER_OWNED,
+                )
+                audioEngine.previewSample(processed)
+                _messages.tryEmit("Prise « $name » sauvegardée.")
+            } catch (e: Throwable) {
+                _messages.tryEmit(e.message ?: "Erreur lors de la sauvegarde micro.")
+            } finally {
+                _uiState.update { it.copy(isLibraryBusy = false) }
+            }
+        }
+    }
+
+    fun downloadSampleHttps(
+        url: String,
+        title: String,
+        author: String,
+        license: SampleLicense,
+        category: SampleCategory,
+    ) {
+        _uiState.update { it.copy(isLibraryBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bytes = SampleDownloader.downloadBytes(url).getOrThrow()
+                val decoded = AndroidAudioDecoder.decodeBytes(bytes, audioEngine.currentSampleRate)
+                val finalName = title.ifBlank {
+                    url.substringAfterLast('/').substringBefore('?').substringBeforeLast('.').ifBlank { "Sample web" }
+                }
+                val resolvedCat = if (category == SampleCategory.OTHER) {
+                    AudioSampleProcessor.guessCategory(finalName)
+                } else category
+                sampleLibrary.saveSamplePcm(
+                    name = finalName,
+                    pcm = decoded.pcmMono,
+                    sampleRate = decoded.sampleRate,
+                    category = resolvedCat,
+                    source = SampleSource.ONLINE_DOWNLOAD,
+                    license = license,
+                    author = author,
+                    sourceUrl = url,
+                )
+                _messages.tryEmit("Téléchargé : « $finalName » (crédit enregistré).")
+            } catch (e: Throwable) {
+                _messages.tryEmit(e.message ?: "Échec du téléchargement HTTPS.")
+            } finally {
+                _uiState.update { it.copy(isLibraryBusy = false) }
+            }
+        }
+    }
+
+    fun previewLibrarySample(item: SampleItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                audioEngine.previewSample(pcm)
+            } catch (e: Throwable) {
+                _messages.tryEmit(e.message ?: "Impossible de lire ce sample.")
+            }
+        }
+    }
+
+    fun toggleLibraryFavorite(sampleId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            sampleLibrary.toggleFavorite(sampleId)
+        }
+    }
+
+    fun assignSampleToPad(item: SampleItem, padIndex: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                audioEngine.setCustomPadSample(padIndex, pcm)
+                val shortName = item.name.uppercase().replace(Regex("[^A-Z0-9]"), "").take(6).ifBlank { "SMP" }
+                commitProjectChange("Sample ${item.name} -> Pad ${padIndex + 1}") { proj ->
+                    proj.copy(
+                        pads = proj.pads.map { p ->
+                            if (p.padIndex == padIndex) p.copy(name = item.name.take(18), shortName = shortName) else p
+                        },
+                    )
+                }
+                audioEngine.triggerPad(padIndex, 0.9f)
+                _messages.tryEmit("« ${item.name} » assigné au pad ${padIndex + 1}.")
+            } catch (e: Throwable) {
+                _messages.tryEmit(e.message ?: "Assignation impossible.")
+            }
+        }
+    }
+
+    fun processAndSaveSampleCopy(
+        item: SampleItem,
+        startFrac: Float,
+        endFrac: Float,
+        autoTrim: Boolean,
+        normalize: Boolean,
+    ) {
+        _uiState.update { it.copy(isLibraryBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                var pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                pcm = AudioSampleProcessor.trimNormalized(pcm, startFrac, endFrac)
+                if (autoTrim) pcm = AudioSampleProcessor.trimSilence(pcm)
+                if (normalize) pcm = AudioSampleProcessor.normalizePeak(pcm)
+                val newName = "${item.name} (édité)"
+                sampleLibrary.saveSamplePcm(
+                    name = newName,
+                    pcm = pcm,
+                    sampleRate = audioEngine.currentSampleRate,
+                    category = item.category,
+                    source = item.source,
+                    license = item.license,
+                    author = item.author,
+                    sourceUrl = item.sourceUrl,
+                )
+                audioEngine.previewSample(pcm)
+                _messages.tryEmit("Copie sauvegardée : « $newName ».")
+            } catch (e: Throwable) {
+                _messages.tryEmit(e.message ?: "Erreur d'édition audio.")
+            } finally {
+                _uiState.update { it.copy(isLibraryBusy = false) }
+            }
+        }
+    }
+
+    fun sliceSampleToPads(item: SampleItem, startPadIndex: Int, sliceCount: Int) {
+        _uiState.update { it.copy(isLibraryBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                val slices = AudioSampleProcessor.sliceEqual(pcm, sliceCount)
+                val endIdx = (startPadIndex + slices.size).coerceAtMost(32)
+                var assigned = 0
+                slices.forEachIndexed { i, slicePcm ->
+                    val padIdx = startPadIndex + i
+                    if (padIdx in 0 until endIdx) {
+                        audioEngine.setCustomPadSample(padIdx, slicePcm)
+                        assigned++
+                    }
+                }
+                commitProjectChange("Découpe ${item.name} ($assigned slices)") { proj ->
+                    proj.copy(
+                        pads = proj.pads.map { p ->
+                            val rel = p.padIndex - startPadIndex
+                            if (rel in 0 until assigned) {
+                                p.copy(
+                                    name = "${item.name.take(10)} #${rel + 1}",
+                                    shortName = "SL${rel + 1}",
+                                )
+                            } else p
+                        },
+                    )
+                }
+                _messages.tryEmit("$assigned slices assignés à partir du pad ${startPadIndex + 1}.")
+            } catch (e: Throwable) {
+                _messages.tryEmit(e.message ?: "Découpe impossible.")
+            } finally {
+                _uiState.update { it.copy(isLibraryBusy = false) }
+            }
+        }
+    }
+
+    fun deleteLibrarySample(item: SampleItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            sampleLibrary.deleteSample(item)
+            _messages.tryEmit("Sample « ${item.name} » supprimé.")
+        }
+    }
+
+    fun showToastMessage(msg: String) {
+        _messages.tryEmit(msg)
+    }
+
+    // --- Phase 4 : IA cloud (BYOK chiffré Keystore) + fallback local ---
+
+    fun currentAiConfig(): AiProviderConfig {
+        val s = _uiState.value.settings
+        return AiProviderConfig(
+            provider = AiProviderType.fromId(s.aiProviderId),
+            endpointUrl = s.aiEndpointUrl,
+            modelId = s.aiModelId,
+            autoFallback = s.aiAutoFallback,
+            lanConfig = LanServerConfig(
+                protocol = LocalServerProtocol.fromId(s.lanProtocolId),
+                baseUrl = s.lanBaseUrl,
+                modelId = s.lanModelId,
+            ),
+            microScoreMode = _uiState.value.microScoreMode,
+        )
+    }
+
+    fun setMicroScoreMode(mode: MicroScoreMode) {
+        _uiState.update { it.copy(microScoreMode = mode) }
+    }
+
+    fun refreshDeviceAiCapability() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cap = DeviceCapabilityInspector.inspect(app)
+            val recId = MicroLlmComposer.recommendModelIdForRam(cap.totalRamMb)
+            _uiState.update { it.copy(deviceAiCapability = cap, recommendedModelId = recId) }
+        }
+    }
+
+    /** Charge automatiquement la liste Hugging Face et met à jour les tailles réelles des modèles recommandés. */
+    fun autoRefreshCatalogIfNeeded() {
+        if (_uiState.value.autoCatalogRefreshed || _uiState.value.isLoadingCatalog) return
+        _uiState.update { it.copy(autoCatalogRefreshed = true) }
+        searchHfCommunity("")
+        viewModelScope.launch {
+            val token = apiKeyVault.loadKey(HF_TOKEN_KEY)
+            val reposToCheck = listOf("litert-community/Qwen3-0.6B", "litert-community/Qwen3-1.7B", "litert-community/gemma-4-E2B-it-litert-lm")
+            for (repoId in reposToCheck) {
+                val res = LocalModelCatalog.fetchRepoModelFiles(repoId, token)
+                res.onSuccess { liveFiles ->
+                    _uiState.update { st ->
+                        val updated = st.catalogFiles.map { existing ->
+                            val live = liveFiles.firstOrNull { it.id == existing.id }
+                            if (live != null && live.sizeBytes > 0L) {
+                                existing.copy(sizeBytes = live.sizeBytes, sizeMb = live.sizeMb, recommendedRamMb = live.recommendedRamMb)
+                            } else existing
+                        }
+                        val extras = liveFiles.filterNot { live -> updated.any { it.id == live.id } }
+                        st.copy(catalogFiles = updated + extras)
+                    }
+                }
+            }
+        }
+    }
+
+    fun retryLastFailedDownload() {
+        val item = _uiState.value.lastFailedCatalogItem ?: return
+        downloadCatalogModel(item)
+    }
+
+    fun runMicroModelBenchmark() {
+        if (!localRuntimeState.value.isReady) {
+            _messages.tryEmit("Chargez d'abord un modèle .litertlm.")
+            return
+        }
+        sendAiPrompt("Groove trap 140 bpm")
+    }
+
+    fun probeLanServer(protocol: LocalServerProtocol, baseUrl: String) {
+        _uiState.update { it.copy(isProbingLan = true, lanProbeResult = null) }
+        viewModelScope.launch {
+            val result = LanAiEngine.probeServer(LanServerConfig(protocol = protocol, baseUrl = baseUrl))
+            _uiState.update { it.copy(isProbingLan = false, lanProbeResult = result) }
+            if (result.reachable) {
+                _messages.tryEmit("Serveur LAN joint (${result.latencyMs} ms) — ${result.discoveredModels.size} modèle(s) trouvé(s).")
+            } else {
+                _messages.tryEmit(result.errorMessage ?: "Serveur LAN inaccessible.")
+            }
+        }
+    }
+
+    fun saveLanConfig(protocol: LocalServerProtocol, baseUrl: String, modelId: String, activateLan: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setLanConfig(protocol.id, baseUrl, modelId)
+            if (activateLan) {
+                val s = _uiState.value.settings
+                settingsStore.setAiConfig(AiProviderType.LAN_SERVER.id, s.aiEndpointUrl, s.aiModelId, s.aiAutoFallback)
+            }
+            _messages.tryEmit("Configuration serveur LAN enregistrée.")
+        }
+    }
+
+    fun refreshInstalledLocalModels() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = localModelStore.listInstalledModels()
+            val diskMb = localModelStore.totalDiskUsageMb()
+            _uiState.update { it.copy(installedLocalModels = list, localModelsDiskMb = diskMb) }
+        }
+    }
+
+    fun setLocalBackendChoice(choice: LocalBackendChoice) {
+        viewModelScope.launch {
+            settingsStore.setLocalBackend(choice.id)
+            _messages.tryEmit("Accélération locale : ${choice.label}")
+        }
+    }
+
+    fun loadInstalledModel(model: InstalledLocalModel) {
+        if (!model.isNativeLiteRtLm) {
+            _messages.tryEmit("Ce fichier (.${model.format}) est stocké localement, mais LiteRT-LM 0.18.0 exécute nativement les fichiers .litertlm.")
+            return
+        }
+        val backend = LocalBackendChoice.fromId(_uiState.value.settings.localBackendId)
+        viewModelScope.launch {
+            _messages.tryEmit("Chargement de ${model.name} (${backend.label})…")
+            val res = localLlmEngine.loadModel(model.id, model.name, model.absolutePath, backend)
+            res.onSuccess { usedBackend ->
+                settingsStore.setActiveLocalModelId(model.id)
+                settingsStore.setLocalModelInfo(model.name, model.sizeMb, model.sha256Short)
+                val s = _uiState.value.settings
+                settingsStore.setAiConfig(AiProviderType.LOCAL_RUNTIME.id, s.aiEndpointUrl, s.aiModelId, s.aiAutoFallback)
+                _messages.tryEmit("Modèle local prêt ($usedBackend) : ${model.name}")
+            }.onFailure { err ->
+                _messages.tryEmit(err.message ?: "Échec du chargement LiteRT-LM.")
+            }
+        }
+    }
+
+    fun unloadLocalModel() {
+        viewModelScope.launch {
+            localLlmEngine.unloadModel()
+            _messages.tryEmit("Modèle local déchargé de la mémoire.")
+        }
+    }
+
+    fun deleteInstalledModel(model: InstalledLocalModel) {
+        viewModelScope.launch {
+            if (localRuntimeState.value.loadedModelId == model.id) {
+                localLlmEngine.unloadModel()
+            }
+            withContext(Dispatchers.IO) { localModelStore.deleteModel(model.id) }
+            refreshInstalledLocalModels()
+            refreshDeviceAiCapability()
+            _messages.tryEmit("Modèle supprimé : ${model.name}")
+        }
+    }
+
+    fun searchHfCommunity(query: String) {
+        _uiState.update { it.copy(isLoadingCatalog = true, catalogError = null) }
+        viewModelScope.launch {
+            val token = apiKeyVault.loadKey(HF_TOKEN_KEY)
+            val res = LocalModelCatalog.fetchCommunityRepos(searchQuery = query, hfToken = token)
+            res.onSuccess { repos ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingCatalog = false,
+                        hfRepos = if (repos.isNotEmpty()) repos else LocalModelCatalog.knownCommunityRepos,
+                        catalogError = if (repos.isEmpty()) "Aucun dépôt trouvé pour « $query »." else null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingCatalog = false,
+                        catalogError = err.message ?: "Catalogue Hugging Face inaccessible (hors ligne ?).",
+                    )
+                }
+            }
+        }
+    }
+
+    fun inspectHfRepo(repoId: String) {
+        _uiState.update { it.copy(isLoadingCatalog = true, selectedRepoId = repoId, catalogError = null) }
+        viewModelScope.launch {
+            val token = apiKeyVault.loadKey(HF_TOKEN_KEY)
+            val res = LocalModelCatalog.fetchRepoModelFiles(repoId, token)
+            res.onSuccess { files ->
+                _uiState.update { state ->
+                    val merged = (files + state.catalogFiles.filterNot { existing -> files.any { it.id == existing.id } })
+                    state.copy(
+                        isLoadingCatalog = false,
+                        catalogFiles = merged,
+                        catalogError = if (files.isEmpty()) "Aucun fichier .litertlm / .task compatible Android trouvé dans $repoId." else null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingCatalog = false,
+                        catalogError = err.message ?: "Impossible d'inspecter $repoId.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadCatalogModel(item: CatalogModelFile) {
+        if (transferJob?.isActive == true) {
+            _messages.tryEmit("Un transfert est déjà en cours.")
+            return
+        }
+        transferJob = viewModelScope.launch {
+            val token = apiKeyVault.loadKey(HF_TOKEN_KEY)
+            _uiState.update {
+                it.copy(
+                    lastDownloadError = null,
+                    lastFailedCatalogItem = null,
+                    modelTransfer = ModelTransferProgress(
+                        modelId = item.id,
+                        modelName = item.displayName,
+                        downloadedBytes = 0L,
+                        totalBytes = item.sizeBytes,
+                        speedMbPerSec = 0f,
+                    ),
+                )
+            }
+            val res = localModelStore.downloadModel(item, token) { prog ->
+                _uiState.update { it.copy(modelTransfer = prog) }
+            }
+            _uiState.update { it.copy(modelTransfer = null) }
+            res.onSuccess { installed ->
+                _uiState.update { it.copy(lastDownloadError = null, lastFailedCatalogItem = null) }
+                refreshInstalledLocalModels()
+                refreshDeviceAiCapability()
+                _messages.tryEmit("Modèle téléchargé : ${installed.name} (${installed.sizeLabel}).")
+                if (installed.isNativeLiteRtLm) {
+                    loadInstalledModel(installed)
+                }
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) {
+                    _uiState.update { it.copy(lastDownloadError = "Téléchargement mis en pause (reprise possible).", lastFailedCatalogItem = item) }
+                    _messages.tryEmit("Téléchargement annulé (reprise possible).")
+                } else {
+                    val msg = err.message ?: "Échec du téléchargement."
+                    _uiState.update { it.copy(lastDownloadError = msg, lastFailedCatalogItem = item) }
+                    _messages.tryEmit(msg)
+                }
+            }
+        }
+    }
+
+    fun cancelModelTransfer() {
+        transferJob?.cancel()
+        transferJob = null
+        _uiState.update { it.copy(modelTransfer = null) }
+    }
+
+    fun registerLocalModelUri(uri: Uri) {
+        if (transferJob?.isActive == true) {
+            _messages.tryEmit("Un transfert est déjà en cours.")
+            return
+        }
+        transferJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    modelTransfer = ModelTransferProgress(
+                        modelId = "import",
+                        modelName = "Import depuis le téléphone…",
+                        downloadedBytes = 0L,
+                        totalBytes = 0L,
+                        speedMbPerSec = 0f,
+                        isImport = true,
+                    ),
+                )
+            }
+            val res = localModelStore.importFromUri(uri) { prog ->
+                _uiState.update { it.copy(modelTransfer = prog) }
+            }
+            _uiState.update { it.copy(modelTransfer = null) }
+            res.onSuccess { installed ->
+                settingsStore.setLocalModelInfo(installed.name, installed.sizeMb, installed.sha256Short)
+                refreshInstalledLocalModels()
+                refreshDeviceAiCapability()
+                _messages.tryEmit("Modèle importé : ${installed.name} (${installed.sizeLabel}).")
+                if (installed.isNativeLiteRtLm) {
+                    loadInstalledModel(installed)
+                }
+            }.onFailure { err ->
+                _messages.tryEmit(err.message ?: "Impossible d'importer le fichier modèle.")
+            }
+        }
+    }
+
+    fun saveHfToken(rawToken: String) {
+        try {
+            apiKeyVault.saveKey(HF_TOKEN_KEY, rawToken)
+            _uiState.update { it.copy(hfTokenMasked = apiKeyVault.maskedPreview(HF_TOKEN_KEY)) }
+            _messages.tryEmit("Jeton Hugging Face chiffré dans Android Keystore.")
+        } catch (_: Throwable) {
+            _messages.tryEmit("Erreur Keystore lors de la sauvegarde du jeton HF.")
+        }
+    }
+
+    fun deleteHfToken() {
+        apiKeyVault.deleteKey(HF_TOKEN_KEY)
+        _uiState.update { it.copy(hfTokenMasked = null) }
+        _messages.tryEmit("Jeton Hugging Face supprimé.")
+    }
+
+    fun cancelAiGeneration() {
+        localLlmEngine.cancelGeneration()
+    }
+
+    fun sendAiPrompt(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        val proj = _uiState.value.project
+        val ctx = StudioAiContext(
+            bpm = proj.bpm,
+            swingPercent = proj.swingPercent,
+            kitId = proj.kitType.id,
+            rootNote = proj.bassParams.rootNote,
+            scaleId = proj.bassParams.scale.id,
+            bassPresetId = proj.bassParams.presetId,
+            synthPresetId = proj.synthParams.presetId,
+            patternLengthSteps = proj.activePattern?.safeLength ?: 16,
+        )
+        val cfg = currentAiConfig()
+        _uiState.update { it.copy(isAiBusy = true) }
+        viewModelScope.launch {
+            val result = aiEngine.generatePlan(clean, ctx, cfg)
+            _uiState.update {
+                it.copy(
+                    isAiBusy = false,
+                    pendingAiPlan = result,
+                    pendingAiPrompt = clean,
+                )
+            }
+        }
+    }
+
+    fun applyPendingAiPlan() {
+        val state = _uiState.value
+        val plan = state.pendingAiPlan ?: return
+        if (plan.actions.isEmpty()) {
+            dismissPendingAiPlan()
+            return
+        }
+        val promptLabel = state.pendingAiPrompt
+        val hadKitChange = plan.actions.any { it is com.example.ai.AiAction.SetKit }
+        val newKit = plan.actions.filterIsInstance<com.example.ai.AiAction.SetKit>().lastOrNull()?.kit
+
+        commitProjectChange("IA : ${promptLabel.take(28)}") { proj ->
+            AiActionValidator.applyActions(proj, plan.actions)
+        }
+        if (hadKitChange && newKit != null) {
+            audioEngine.loadKit(newKit)
+        }
+        val item = AiHistoryItem(
+            id = UUID.randomUUID().toString(),
+            prompt = promptLabel,
+            summary = plan.summary,
+            actionCount = plan.actions.size,
+            sourceLabel = plan.sourceLabel,
+            usedFallback = plan.usedFallback,
+            applied = true,
+        )
+        _uiState.update {
+            it.copy(
+                pendingAiPlan = null,
+                pendingAiPrompt = "",
+                aiHistory = listOf(item) + it.aiHistory.take(29),
+            )
+        }
+        _messages.tryEmit("${plan.actions.size} action(s) IA appliquée(s) (Annuler disponible).")
+    }
+
+    fun dismissPendingAiPlan() {
+        val state = _uiState.value
+        val plan = state.pendingAiPlan ?: return
+        val item = AiHistoryItem(
+            id = UUID.randomUUID().toString(),
+            prompt = state.pendingAiPrompt,
+            summary = plan.summary,
+            actionCount = plan.actions.size,
+            sourceLabel = plan.sourceLabel,
+            usedFallback = plan.usedFallback,
+            applied = false,
+        )
+        _uiState.update {
+            it.copy(
+                pendingAiPlan = null,
+                pendingAiPrompt = "",
+                aiHistory = listOf(item) + it.aiHistory.take(29),
+            )
+        }
+    }
+
+    fun saveAiConfig(
+        provider: AiProviderType,
+        endpointUrl: String,
+        modelId: String,
+        autoFallback: Boolean,
+    ) {
+        viewModelScope.launch {
+            settingsStore.setAiConfig(provider.id, endpointUrl, modelId, autoFallback)
+            val mask = if (provider == AiProviderType.OFFLINE_ONLY) null else apiKeyVault.maskedPreview(provider.id)
+            _uiState.update { it.copy(aiMaskedKey = mask) }
+            _messages.tryEmit("Configuration IA enregistrée.")
+        }
+    }
+
+    fun saveAiApiKey(provider: AiProviderType, rawKey: String) {
+        if (provider == AiProviderType.OFFLINE_ONLY) return
+        try {
+            apiKeyVault.saveKey(provider.id, rawKey)
+            _uiState.update { it.copy(aiMaskedKey = apiKeyVault.maskedPreview(provider.id)) }
+            _messages.tryEmit("Clé API chiffrée dans Android Keystore.")
+        } catch (_: Throwable) {
+            _messages.tryEmit("Erreur lors du chiffrement Keystore.")
+        }
+    }
+
+    fun deleteAiApiKey(provider: AiProviderType) {
+        apiKeyVault.deleteKey(provider.id)
+        _uiState.update { it.copy(aiMaskedKey = null) }
+        _messages.tryEmit("Clé API supprimée du Keystore.")
+    }
+
+    // ---- Phase 6 : Créer (12 styles), Variation & Scène Live ----
+
+    fun applyStyleTemplate(style: StyleTemplate, autoPlay: Boolean) {
+        restorePerfMasterSlotIfNeeded()
+        commitProjectChange("Style : ${style.name}", reloadKit = true) { proj ->
+            StyleTemplates.applyStyle(proj, style)
+        }
+        _uiState.update {
+            it.copy(
+                activeStyleId = style.id,
+                activePerformanceFxId = null,
+            )
+        }
+        if (autoPlay && !audioStats.value.isPlaying) {
+            audioEngine.setPlaying(true, withCountIn = false)
+        }
+        _messages.tryEmit("Style « ${style.name} » prêt (${style.bpm} BPM).")
+    }
+
+    fun applyStyleVariation() {
+        commitProjectChange("Variation rythmique & mélodique") { proj ->
+            StyleTemplates.createVariation(proj)
+        }
+        _messages.tryEmit("Variation générée sur le pattern actif.")
+    }
+
+    fun captureLiveScene(index: Int) {
+        val current = _uiState.value.project
+        val target = current.liveScenes.firstOrNull { it.index == index } ?: return
+        val captured = LiveSceneController.capture(current, index, target.name)
+        commitProjectChange("Scène sauvegardée : ${target.name}") { proj ->
+            proj.copy(liveScenes = proj.liveScenes.map { if (it.index == index) captured else it })
+        }
+        _uiState.update { it.copy(activeLiveSceneIndex = index) }
+        _messages.tryEmit("Scène « ${target.name} » capturée (${captured.bpm} BPM).")
+    }
+
+    fun triggerLiveScene(index: Int) {
+        val current = _uiState.value.project
+        val scene = current.liveScenes.firstOrNull { it.index == index } ?: return
+        if (!scene.populated) {
+            captureLiveScene(index)
+            return
+        }
+        restorePerfMasterSlotIfNeeded()
+        commitProjectChange("Scène : ${scene.name}", recordUndo = false) { proj ->
+            LiveSceneController.apply(proj, scene)
+        }
+        _uiState.update {
+            it.copy(
+                activeLiveSceneIndex = index,
+                activePerformanceFxId = null,
+            )
+        }
+    }
+
+    fun toggleBusMute(bus: MixerBus) {
+        updateMixerChannel(bus) { ch -> ch.copy(muted = !ch.muted) }
+    }
+
+    fun togglePerformanceFx(fx: LivePerformanceFx) {
+        val currentlyActive = _uiState.value.activePerformanceFxId
+        if (currentlyActive == fx.id) {
+            restorePerfMasterSlotIfNeeded()
+            _uiState.update { it.copy(activePerformanceFxId = null) }
+            return
+        }
+        // Restaure d'abord un éventuel autre FX de performance temporaire
+        restorePerfMasterSlotIfNeeded()
+
+        commitProjectChange("FX Live : ${fx.label}", recordUndo = false) { proj ->
+            val currentList = proj.fxRack[fx.bus].orEmpty().toMutableList()
+            if (currentList.isEmpty()) return@commitProjectChange proj
+            val targetIdx = currentList.indexOfFirst { it.type == fx.fxType }
+                .takeIf { it >= 0 }
+                ?: currentList.lastIndex
+            savedPerfMasterSlot = targetIdx to currentList[targetIdx]
+            currentList[targetIdx] = currentList[targetIdx].copy(
+                type = fx.fxType,
+                bypass = false,
+                p1 = fx.p1,
+                p2 = fx.p2,
+                mix = fx.mix,
+            )
+            val newRack = proj.fxRack.toMutableMap()
+            newRack[fx.bus] = currentList
+            proj.copy(fxRack = newRack)
+        }
+        _uiState.update { it.copy(activePerformanceFxId = fx.id) }
+    }
+
+    private fun restorePerfMasterSlotIfNeeded() {
+        val saved = savedPerfMasterSlot ?: return
+        savedPerfMasterSlot = null
+        val (idx, origSlot) = saved
+        commitProjectChange("Fin FX Live", recordUndo = false) { proj ->
+            val list = proj.fxRack[MixerBus.MASTER].orEmpty().toMutableList()
+            if (idx !in list.indices) return@commitProjectChange proj
+            list[idx] = origSlot
+            val newRack = proj.fxRack.toMutableMap()
+            newRack[MixerBus.MASTER] = list
+            proj.copy(fxRack = newRack)
+        }
+    }
+
+    override fun onCleared() {
+        transferJob?.cancel()
+        micRecorder.release()
+        super.onCleared()
+    }
+
+    companion object {
+        const val HF_TOKEN_KEY = "huggingface_token"
+    }
+}

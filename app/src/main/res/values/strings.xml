@@ -1,0 +1,211 @@
+<resources>
+    <string name="app_name">PulseForge</string>
+
+    <!-- Navigation -->
+    <string name="nav_pads">Pads</string>
+    <string name="nav_create">Créer</string>
+    <string name="nav_sequencer">Séq.</string>
+    <string name="nav_bass">Basse</string>
+    <string name="nav_synth">Synthé</string>
+    <string name="nav_mixer_fx">Mix/FX</string>
+    <string name="nav_live">Live</string>
+    <string name="nav_library">Samples</string>
+    <string name="nav_ai">IA</string>
+    <string name="nav_patterns">Projets</string>
+    <string name="nav_diagnostic">Diag</string>
+
+    <!-- Transport -->
+    <string name="transport_play">Lecture</string>
+    <string name="transport_pause">Pause</string>
+    <string name="transport_stop">Arrêt</string>
+    <string name="transport_record">Enregistrer</string>
+    <string name="transport_tap">TAP</string>
+    <string name="transport_bpm_unit">BPM</string>
+    <string name="transport_swing_label">Swing %1$d%%</string>
+    <string name="transport_metronome">Métronome</string>
+    <string name="transport_count_in">Décompte</string>
+    <string name="transport_undo">Annuler</string>
+    <string name="transport_redo">Rétablir</string>
+    <string name="transport_clip">CLIP</string>
+    <string name="transport_count_in_status">Décompte %1$d…</string>
+    <string name="transport_song_mode">Morceau</string>
+    <string name="transport_pattern_mode">Pattern</string>
+    <string name="transport_bpm_dialog_title">Tempo (40 à 240 BPM)</string>
+    <string name="transport_swing_dialog_title">Swing (50%% à 75%%)</string>
+    <string name="transport_master_gain">Master</string>
+
+    <!-- Actions génériques -->
+    <string name="action_ok">OK</string>
+    <string name="action_cancel">Annuler</string>
+    <string name="action_save">Enregistrer</string>
+    <string name="action_delete">Supprimer</string>
+    <string name="action_duplicate">Dupliquer</string>
+    <string name="action_rename">Renommer</string>
+    <string name="action_close">Fermer</string>
+    <string name="action_reset">Réinitialiser</string>
+    <string name="action_apply">Appliquer</string>
+    <string name="action_help">Aide</string>
+    <string name="action_edit">Éditer</string>
+    <string name="action_new">Nouveau</string>
+    <string name="action_copy">Copier</string>
+    <string name="action_paste">Coller</string>
+    <string name="action_clear">Vider</string>
+    <string name="action_reverse">Inverser</string>
+    <string name="action_shift_left">Décaler -1</string>
+    <string name="action_shift_right">Décaler +1</string>
+
+    <!-- Pads -->
+    <string name="pads_bank_a">Banque A</string>
+    <string name="pads_bank_b">Banque B</string>
+    <string name="pads_kit_label">Kit : %1$s</string>
+    <string name="pads_kit_approx_badge">Synthèse approximative</string>
+    <string name="pads_velocity_hint">Haut = fort · Bas = doux · Appui long = réglages</string>
+    <string name="pads_selected_label">Pad %1$d — %2$s</string>
+    <string name="pads_quantize_label">Quantif. : %1$s</string>
+    <string name="pads_quantize_off">Libre</string>
+    <string name="pads_mute">M</string>
+    <string name="pads_solo">S</string>
+    <string name="pads_edit_button">Réglages pad</string>
+    <string name="pads_rec_active">REC EN DIRECT</string>
+
+    <!-- Éditeur de pad -->
+    <string name="pad_editor_title">Réglages du pad %1$d — %2$s</string>
+    <string name="pad_param_volume">Volume</string>
+    <string name="pad_param_pan">Pan</string>
+    <string name="pad_param_pitch_semi">Hauteur (st)</string>
+    <string name="pad_param_pitch_cents">Fin (cents)</string>
+    <string name="pad_param_trim_start">Début</string>
+    <string name="pad_param_trim_end">Fin</string>
+    <string name="pad_param_attack">Attaque</string>
+    <string name="pad_param_hold">Maintien</string>
+    <string name="pad_param_decay">Déclin</string>
+    <string name="pad_param_filter_cutoff">Filtre</string>
+    <string name="pad_param_filter_res">Résonance</string>
+    <string name="pad_param_drive">Drive</string>
+    <string name="pad_param_send_a">Écho (A)</string>
+    <string name="pad_param_send_b">Salle (B)</string>
+    <string name="pad_param_reverse">Inverser</string>
+    <string name="pad_param_loop">Boucle</string>
+    <string name="pad_param_oneshot">One-shot</string>
+    <string name="pad_param_choke">Groupe choke</string>
+    <string name="pad_param_choke_none">Aucun</string>
+    <string name="pad_param_track_len">Pas piste</string>
+    <string name="pad_preview_button">Écouter le pad</string>
+    <string name="pad_knob_hint">Glisser verticalement · Double appui = réinitialiser · Appui = valeur</string>
+
+    <!-- Séquenceur -->
+    <string name="seq_signature">Signature</string>
+    <string name="seq_triplets">Triolets</string>
+    <string name="seq_steps_count">%1$d pas</string>
+    <string name="seq_track_len_short">%1$dp</string>
+    <string name="seq_page_label">Page %1$d/%2$d</string>
+    <string name="seq_edit_step_mode">Détail pas</string>
+    <string name="seq_paint_mode">Peindre</string>
+    <string name="seq_copied_toast">Piste copiée</string>
+    <string name="seq_pasted_toast">Piste collée</string>
+    <string name="seq_pattern_tools">Outils</string>
+    <string name="seq_custom_sig_title">Signature personnalisée</string>
+    <string name="seq_sig_numerator">Temps (1–16)</string>
+    <string name="seq_sig_denominator">Unité (2, 4, 8, 16)</string>
+    <string name="seq_pattern_length_title">Longueur du pattern (1–64 pas)</string>
+    <string name="seq_track_length_title">Longueur piste %1$s (1–64)</string>
+
+    <!-- Détail de pas -->
+    <string name="step_detail_title">%1$s — Pas %2$d</string>
+    <string name="step_active">Pas actif</string>
+    <string name="step_velocity">Vélocité</string>
+    <string name="step_probability">Probabilité</string>
+    <string name="step_ratchet">Ratchet (répétitions)</string>
+    <string name="step_micro_offset">Micro-décalage</string>
+    <string name="step_pitch_cents">Hauteur (cents)</string>
+
+    <!-- Patterns & Projets -->
+    <string name="patterns_section_title">Patterns (%1$d/64)</string>
+    <string name="patterns_song_title">Chaîne du morceau (Song)</string>
+    <string name="patterns_song_empty">Aucun pattern chaîné. Appuyez sur « + Morceau » sur un pattern.</string>
+    <string name="patterns_add_to_song">+ Morceau</string>
+    <string name="patterns_projects_title">Projets locaux</string>
+    <string name="patterns_new_project">Nouveau projet</string>
+    <string name="patterns_new_pattern">Nouveau pattern</string>
+    <string name="patterns_default_name">Pattern %1$d</string>
+    <string name="patterns_project_name_hint">Nom du projet</string>
+    <string name="patterns_pattern_name_hint">Nom du pattern</string>
+    <string name="patterns_song_clear">Vider la chaîne</string>
+    <string name="patterns_saved_auto">Sauvegarde automatique active</string>
+
+    <!-- Kits -->
+    <string name="kit_808">TR-808</string>
+    <string name="kit_909">TR-909</string>
+    <string name="kit_lofi">Lo-Fi</string>
+    <string name="kit_trap">Trap</string>
+    <string name="kit_techno">Techno</string>
+    <string name="kit_moroccan">Maroc Synth</string>
+    <string name="kit_moroccan_note">Approximations synthétiques : bendir, darbouka (doum/tek), qraqeb, taarija.</string>
+
+    <!-- Diagnostic & Réglages Phase 1 -->
+    <string name="diag_title">Diagnostic audio temps réel</string>
+    <string name="diag_engine_type">Moteur audio</string>
+    <string name="diag_engine_value">AudioTrack float32 basse latence</string>
+    <string name="diag_sample_rate">Fréquence</string>
+    <string name="diag_buffer_size">Taille tampon</string>
+    <string name="diag_latency_est">Latence estimée</string>
+    <string name="diag_underruns">Coupures (underruns)</string>
+    <string name="diag_cpu_load">Charge DSP</string>
+    <string name="diag_voices">Voix actives</string>
+    <string name="diag_peak">Crête Master</string>
+    <string name="diag_focus">Focus audio</string>
+    <string name="diag_focus_ok">Actif</string>
+    <string name="diag_focus_lost">Interrompu</string>
+    <string name="diag_panic">PANIC (Couper tout)</string>
+    <string name="diag_settings_title">Réglages Phase 1</string>
+    <string name="diag_buffer_frames">Tampon audio</string>
+    <string name="diag_haptics">Vibrations tactiles</string>
+    <string name="diag_velocity_curve">Courbe de vélocité</string>
+    <string name="diag_vel_linear">Linéaire</string>
+    <string name="diag_vel_soft">Douce</string>
+    <string name="diag_vel_hard">Percussive</string>
+    <string name="diag_vel_fixed">Fixe (100%)</string>
+    <string name="diag_calibration">Calibrage latence (ms)</string>
+    <string name="diag_low_latency">Mode basse latence</string>
+    <string name="diag_history_title">Historique Annuler / Rétablir</string>
+    <string name="diag_history_empty">Aucune action enregistrée.</string>
+    <string name="diag_reset_underruns">Réinitialiser compteur</string>
+
+    <!-- Tutoriel rapide / Aide -->
+    <string name="guide_title">Démarrage rapide (60s)</string>
+    <string name="guide_step_1">1. Touchez « Lecture » pour écouter le groove chargé immédiatement.</string>
+    <string name="guide_step_2">2. Sur « Pads », tapez en multitouch (haut = fort, bas = doux) ou maintenez appuyé pour éditer le son.</string>
+    <string name="guide_step_3">3. Sur « Séquenceur », peignez les pas, changez la longueur par piste (polyrythmie) ou touchez un pas en mode Détail pour le ratchet, la probabilité et les cents.</string>
+    <string name="guide_step_4">4. Double-tapez un potentiomètre pour le réinitialiser. Éloignez le doigt en glissant pour un réglage ultra-fin.</string>
+    <string name="guide_close">C\'est parti</string>
+    <string name="guide_banner_title">Prêt en 1 geste</string>
+    <string name="guide_banner_sub">Appuyez sur Lecture ou explorez le guide rapide.</string>
+
+    <!-- Noms d'actions Undo/Redo -->
+    <string name="undo_toggle_step">%1$s : pas %2$d %3$s</string>
+    <string name="undo_step_added">ajouté</string>
+    <string name="undo_step_removed">retiré</string>
+    <string name="undo_step_updated">%1$s : pas %2$d modifié</string>
+    <string name="undo_tempo">Tempo : %1$d BPM</string>
+    <string name="undo_swing">Swing : %1$d%%</string>
+    <string name="undo_kit">Kit : %1$s</string>
+    <string name="undo_pad_edit">Réglage pad %1$s</string>
+    <string name="undo_track_clear">Piste %1$s vidée</string>
+    <string name="undo_track_reverse">Piste %1$s inversée</string>
+    <string name="undo_track_shift">Piste %1$s décalée</string>
+    <string name="undo_track_paste">Piste %1$s collée</string>
+    <string name="undo_track_length">Longueur %1$s : %2$d pas</string>
+    <string name="undo_pattern_clear">Pattern vidé</string>
+    <string name="undo_pattern_length">Longueur pattern : %1$d pas</string>
+    <string name="undo_signature">Signature : %1$d/%2$d</string>
+    <string name="undo_live_rec">Enregistrement live : %1$s</string>
+
+    <!-- Descriptions d'accessibilité -->
+    <string name="cd_peak_meter">Vumètre crête master</string>
+    <string name="cd_knob_value">%1$s : %2$s</string>
+    <string name="cd_pad">Pad %1$d %2$s</string>
+    <string name="cd_step">Piste %1$s pas %2$d %3$s</string>
+    <string name="cd_step_on">actif</string>
+    <string name="cd_step_off">inactif</string>
+    <string name="cd_active_project">Projet actif : %1$s</string>
+</resources>
