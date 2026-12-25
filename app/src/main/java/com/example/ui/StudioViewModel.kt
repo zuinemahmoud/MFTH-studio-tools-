@@ -195,6 +195,7 @@ data class StudioUiState(
     val floatingPlayerExpanded: Boolean = false,
     val speedDialOpen: Boolean = false,
     val aiControlMode: AiControlMode = AiControlMode.ASSISTED,
+    val lastAppliedAiPlan: AiPlanResult? = null,
     val discoveredCloudModels: List<DiscoveredCloudModel> = emptyList(),
     val isDiscoveringCloudModels: Boolean = false,
     val cloudDiscoveryInfo: String? = null,
@@ -215,6 +216,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val settingsStore: SettingsStore = app.settingsStore
     private val micRecorder = MicRecorder(audioEngine.currentSampleRate)
     private val undoRedo = UndoRedoManager()
+    private val projectLock = Any()
     private val midiController = AndroidMidiController(application) { event, target ->
         handleIncomingMidiEvent(event, target)
     }
@@ -298,19 +300,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun observeSongAdvancement() {
         viewModelScope.launch {
-            audioEngine.stats
-                .catch { /* Ignore transient stats error */ }
-                .collect { st ->
-                    val count = st.patternAdvanceCount
-                    if (count > lastAdvanceSeen) {
-                        lastAdvanceSeen = count
-                        handleBarCompleted()
-                    }
-                    if (st.isPlaying && st.currentStep != lastAutoStepSeen && st.currentStep >= 0) {
-                        lastAutoStepSeen = st.currentStep
-                        applyAutomationForStep(st.currentStep)
-                    }
+            audioEngine.stats.collect { st ->
+                val count = st.patternAdvanceCount
+                if (count > lastAdvanceSeen) {
+                    lastAdvanceSeen = count
+                    handleBarCompleted()
                 }
+                if (st.isPlaying && st.currentStep != lastAutoStepSeen && st.currentStep >= 0) {
+                    lastAutoStepSeen = st.currentStep
+                    applyAutomationForStep(st.currentStep)
+                }
+            }
         }
     }
 
@@ -386,18 +386,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         reloadKit: Boolean = false,
         transform: (ProjectState) -> ProjectState,
     ) {
-        val current = _uiState.value.project
-        val updated = transform(current).copy(updatedAtMs = System.currentTimeMillis())
-        if (updated == current) return
-        if (recordUndo) {
-            undoRedo.push(current, description)
+        val updated = synchronized(projectLock) {
+            val current = _uiState.value.project
+            val next = transform(current).copy(updatedAtMs = System.currentTimeMillis())
+            if (next == current) return
+            if (recordUndo) {
+                undoRedo.push(current, description)
+            }
+            syncUndoStateLocked(next)
+            next
         }
-        syncUndoState(updated)
         applyProjectToEngine(updated, reloadKit = reloadKit)
         scheduleAutoSave(updated)
     }
 
     private fun syncUndoState(project: ProjectState) {
+        synchronized(projectLock) {
+            syncUndoStateLocked(project)
+        }
+    }
+
+    private fun syncUndoStateLocked(project: ProjectState) {
         _uiState.update {
             it.copy(
                 project = project,
@@ -550,19 +559,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Undo / Redo ----
 
     fun undo() {
-        val res = undoRedo.undo(_uiState.value.project) ?: return
-        val (prev, desc) = res
-        syncUndoState(prev)
-        applyProjectToEngine(prev, reloadKit = prev.kitType != _uiState.value.project.kitType)
+        val res = synchronized(projectLock) {
+            val current = _uiState.value.project
+            val popped = undoRedo.undo(current) ?: return
+            syncUndoStateLocked(popped.first)
+            Triple(popped.first, popped.second, popped.first.kitType != current.kitType)
+        }
+        val (prev, desc, kitChanged) = res
+        applyProjectToEngine(prev, reloadKit = kitChanged)
         scheduleAutoSave(prev)
         _messages.tryEmit("Annulé : $desc")
     }
 
     fun redo() {
-        val res = undoRedo.redo(_uiState.value.project) ?: return
-        val (next, desc) = res
-        syncUndoState(next)
-        applyProjectToEngine(next, reloadKit = next.kitType != _uiState.value.project.kitType)
+        val res = synchronized(projectLock) {
+            val current = _uiState.value.project
+            val popped = undoRedo.redo(current) ?: return
+            syncUndoStateLocked(popped.first)
+            Triple(popped.first, popped.second, popped.first.kitType != current.kitType)
+        }
+        val (next, desc, kitChanged) = res
+        applyProjectToEngine(next, reloadKit = kitChanged)
         scheduleAutoSave(next)
         _messages.tryEmit("Rétabli : $desc")
     }
@@ -886,8 +903,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val blank = repository.createBlankProject(name, kit)
             repository.saveProject(blank)
             settingsStore.setLastProjectId(blank.id)
-            undoRedo.clear()
-            syncUndoState(blank)
+            audioEngine.clearAllCustomPadSamples()
+            synchronized(projectLock) {
+                undoRedo.clear()
+                syncUndoStateLocked(blank)
+            }
+            _uiState.update { it.copy(pendingAiPlan = null, lastAppliedAiPlan = null, activeStyleId = null) }
             applyProjectToEngine(blank, reloadKit = true)
             _messages.tryEmit("Projet « ${blank.name} » créé")
         }
@@ -897,8 +918,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val loaded = repository.loadProject(projectId) ?: return@launch
             settingsStore.setLastProjectId(loaded.id)
-            undoRedo.clear()
-            syncUndoState(loaded)
+            audioEngine.clearAllCustomPadSamples()
+            synchronized(projectLock) {
+                undoRedo.clear()
+                syncUndoStateLocked(loaded)
+            }
+            _uiState.update { it.copy(pendingAiPlan = null, lastAppliedAiPlan = null) }
             applyProjectToEngine(loaded, reloadKit = true)
             _messages.tryEmit("Projet « ${loaded.name} » chargé")
         }
@@ -1847,6 +1872,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         autoApplyWhenReady: Boolean = false,
         enrichWithContext: Boolean = false,
         overrideMode: MicroScoreMode? = null,
+        forcePreviewOnly: Boolean = false,
     ) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
@@ -1872,7 +1898,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         val baseCfg = currentAiConfig()
         val cfg = if (overrideMode != null) baseCfg.copy(microScoreMode = overrideMode) else baseCfg
-        val shouldAutoApply = autoApplyWhenReady || stSnapshot.aiControlMode == AiControlMode.AUTOMATIC
+        val shouldAutoApply = !forcePreviewOnly && (autoApplyWhenReady || stSnapshot.aiControlMode == AiControlMode.AUTOMATIC)
         aiGenerationJob?.cancel()
         _uiState.update { it.copy(isAiBusy = true, pendingAiPlan = null) }
         aiGenerationJob = viewModelScope.launch {
@@ -1911,7 +1937,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Analyse le morceau en cours et demande à l'IA des idées concrètes, améliorations et propositions de suite.
+     * Analyse le morceau en cours et demande à l'IA des idées concrètes, améliorations et propositions de suite
+     * (affichées pour validation sans écraser silencieusement le morceau, même en mode Automatique).
      */
     fun requestAiPropositions() {
         val proj = _uiState.value.project
@@ -1923,7 +1950,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (hasMuted) append(", bus mutés actifs")
             append(") et propose des améliorations créatives, un script d'arrangement, un profil mastering et 3 propositions de suite.")
         }
-        sendAiPrompt(prompt = prompt, autoApplyWhenReady = false, enrichWithContext = true)
+        sendAiPrompt(prompt = prompt, autoApplyWhenReady = false, enrichWithContext = true, forcePreviewOnly = true)
     }
 
     /**
@@ -2089,21 +2116,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             AiActionValidator.applyActions(proj, plan.actions)
         }
         if (hadKitChange && newKit != null) {
-            audioEngine.loadKit(newKit)
+            viewModelScope.launch(Dispatchers.Default) {
+                audioEngine.loadKit(newKit)
+            }
         }
         if (libraryAssignments.isNotEmpty()) {
             val samplesSnapshot = state.librarySamples
             viewModelScope.launch(Dispatchers.IO) {
+                var failedCount = 0
                 libraryAssignments.forEach { assign ->
                     val item = samplesSnapshot.firstOrNull {
                         it.id == assign.sampleId || it.name.equals(assign.sampleName, ignoreCase = true)
                     }
                     if (item != null) {
-                        runCatching {
+                        val decoded = runCatching {
                             val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
                             audioEngine.setCustomPadSample(assign.padIndex, pcm)
                         }
+                        if (decoded.isFailure) failedCount++
                     }
+                }
+                if (failedCount > 0) {
+                    _messages.tryEmit("$failedCount sample(s) de bibliothèque non décodable(s) ; son générique conservé.")
                 }
             }
         }
@@ -2120,6 +2154,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 pendingAiPlan = null,
                 pendingAiPrompt = "",
+                lastAppliedAiPlan = plan,
                 aiHistory = listOf(item) + it.aiHistory.take(29),
             )
         }
@@ -2396,39 +2431,41 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     ?: error("Impossible de lire le fichier MIDI.")
                 MidiFileCodec.parseMidi(bytes, _uiState.value.project.bassParams.rootNote).getOrThrow()
             }.onSuccess { score ->
-                commitProjectChange("Import MIDI (${score.totalEvents} notes)") { proj ->
-                    val pat = proj.activePattern ?: return@commitProjectChange proj
-                    val tracks = pat.tracks.toMutableList()
-                    if (score.drumHits.isNotEmpty()) {
-                        score.drumHits.forEach { (padIdx, stepIdx, vel) ->
-                            if (padIdx in tracks.indices && stepIdx in 0 until tracks[padIdx].steps.size) {
-                                val steps = tracks[padIdx].steps.toMutableList()
-                                steps[stepIdx] = steps[stepIdx].copy(active = true, velocity = vel)
-                                tracks[padIdx] = tracks[padIdx].copy(steps = steps)
+                withContext(Dispatchers.Main) {
+                    commitProjectChange("Import MIDI (${score.totalEvents} notes)") { proj ->
+                        val pat = proj.activePattern ?: return@commitProjectChange proj
+                        val tracks = pat.tracks.toMutableList()
+                        if (score.drumHits.isNotEmpty()) {
+                            score.drumHits.forEach { (padIdx, stepIdx, vel) ->
+                                if (padIdx in tracks.indices && stepIdx in 0 until tracks[padIdx].steps.size) {
+                                    val steps = tracks[padIdx].steps.toMutableList()
+                                    steps[stepIdx] = steps[stepIdx].copy(active = true, velocity = vel)
+                                    tracks[padIdx] = tracks[padIdx].copy(steps = steps)
+                                }
                             }
                         }
+                        val updatedPat = pat.copy(tracks = tracks)
+                        val newBass = if (score.bassHits.isNotEmpty()) {
+                            val bSteps = proj.bassPattern.steps.toMutableList()
+                            score.bassHits.forEach { b -> if (b.index in bSteps.indices) bSteps[b.index] = b }
+                            proj.bassPattern.copy(steps = bSteps)
+                        } else proj.bassPattern
+                        val newSynth = if (score.synthHits.isNotEmpty()) {
+                            val sSteps = proj.synthPattern.steps.toMutableList()
+                            score.synthHits.forEach { s -> if (s.index in sSteps.indices) sSteps[s.index] = s }
+                            proj.synthPattern.copy(steps = sSteps)
+                        } else proj.synthPattern
+                        proj.copy(
+                            bpm = score.bpm ?: proj.bpm,
+                            patterns = proj.patterns.map { if (it.id == updatedPat.id) updatedPat else it },
+                            bassPattern = newBass,
+                            synthPattern = newSynth,
+                        )
                     }
-                    val updatedPat = pat.copy(tracks = tracks)
-                    val newBass = if (score.bassHits.isNotEmpty()) {
-                        val bSteps = proj.bassPattern.steps.toMutableList()
-                        score.bassHits.forEach { b -> if (b.index in bSteps.indices) bSteps[b.index] = b }
-                        proj.bassPattern.copy(steps = bSteps)
-                    } else proj.bassPattern
-                    val newSynth = if (score.synthHits.isNotEmpty()) {
-                        val sSteps = proj.synthPattern.steps.toMutableList()
-                        score.synthHits.forEach { s -> if (s.index in sSteps.indices) sSteps[s.index] = s }
-                        proj.synthPattern.copy(steps = sSteps)
-                    } else proj.synthPattern
-                    proj.copy(
-                        bpm = score.bpm ?: proj.bpm,
-                        patterns = proj.patterns.map { if (it.id == updatedPat.id) updatedPat else it },
-                        bassPattern = newBass,
-                        synthPattern = newSynth,
-                    )
+                    val summary = "MIDI importé : ${score.totalEvents} note(s)" + (score.bpm?.let { " · $it BPM" } ?: "") + "."
+                    _uiState.update { it.copy(lastExportSummary = summary) }
+                    _messages.tryEmit(summary)
                 }
-                val summary = "MIDI importé : ${score.totalEvents} note(s)" + (score.bpm?.let { " · $it BPM" } ?: "") + "."
-                _uiState.update { it.copy(lastExportSummary = summary) }
-                _messages.tryEmit(summary)
             }.onFailure { err ->
                 _messages.tryEmit("Échec import MIDI : ${err.localizedMessage ?: "fichier invalide"}")
             }
@@ -2461,11 +2498,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 ProjectJsonCodec.decode(text).getOrThrow()
             }.onSuccess { imported ->
                 repository.saveProject(imported)
-                syncUndoState(imported)
-                applyProjectToEngine(imported, reloadKit = true)
-                val summary = "Projet « ${imported.name} » importé (${imported.bpm} BPM, ${imported.patterns.size} pattern(s))."
-                _uiState.update { it.copy(lastExportSummary = summary) }
-                _messages.tryEmit(summary)
+                settingsStore.setLastProjectId(imported.id)
+                audioEngine.clearAllCustomPadSamples()
+                withContext(Dispatchers.Main) {
+                    synchronized(projectLock) {
+                        undoRedo.clear()
+                        syncUndoStateLocked(imported)
+                    }
+                    applyProjectToEngine(imported, reloadKit = true)
+                    val summary = "Projet « ${imported.name} » importé (${imported.bpm} BPM, ${imported.patterns.size} pattern(s))."
+                    _uiState.update {
+                        it.copy(
+                            lastExportSummary = summary,
+                            pendingAiPlan = null,
+                            lastAppliedAiPlan = null,
+                        )
+                    }
+                    _messages.tryEmit(summary)
+                }
             }.onFailure { err ->
                 _messages.tryEmit("Échec import JSON : ${err.localizedMessage ?: "fichier invalide"}")
             }

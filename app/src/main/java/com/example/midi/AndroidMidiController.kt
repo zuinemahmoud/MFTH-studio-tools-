@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class MidiTargetInstrument(val id: String, val label: String) {
@@ -182,8 +183,20 @@ class AndroidMidiController(
 
     init {
         runCatching {
-            midiManager?.registerDeviceCallback(deviceCallback, handler)
-            refreshDevices()
+            val mm = midiManager
+            if (mm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    mm.registerDeviceCallback(
+                        MidiManager.TRANSPORT_MIDI_BYTE_STREAM,
+                        Executor { task -> handler.post(task) },
+                        deviceCallback,
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    mm.registerDeviceCallback(deviceCallback, handler)
+                }
+                refreshDevices()
+            }
         }
     }
 

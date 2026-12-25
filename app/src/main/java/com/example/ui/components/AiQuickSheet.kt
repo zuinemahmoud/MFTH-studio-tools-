@@ -82,6 +82,7 @@ fun AiQuickSheet(
     canUndo: Boolean,
     streamingPreview: String,
     pendingPlan: AiPlanResult?,
+    lastAppliedPlan: AiPlanResult? = null,
     onSelectControlMode: (AiControlMode) -> Unit,
     onToggleAutoApply: (Boolean) -> Unit,
     onSendPrompt: (String) -> Unit,
@@ -391,6 +392,48 @@ fun AiQuickSheet(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text("Fermer")
+                            }
+                        }
+                    }
+                }
+            } else if (lastAppliedPlan != null && (lastAppliedPlan.scriptText.isNotBlank() || lastAppliedPlan.suggestions.isNotEmpty())) {
+                Surface(
+                    color = tokens.surfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, tokens.accentPrimary.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(10.dp),
+                    ) {
+                        Text(
+                            text = "Dernier script appliqué · ${lastAppliedPlan.sourceLabel}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.accentPrimary,
+                        )
+                        if (lastAppliedPlan.scriptText.isNotBlank()) {
+                            Text(
+                                text = lastAppliedPlan.scriptText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = tokens.textSecondary,
+                            )
+                        }
+                        if (lastAppliedPlan.suggestions.isNotEmpty()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                            ) {
+                                lastAppliedPlan.suggestions.forEach { sug ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onSendPrompt(sug.prompt) },
+                                        label = { Text(sug.label, maxLines = 1) },
+                                    )
+                                }
                             }
                         }
                     }

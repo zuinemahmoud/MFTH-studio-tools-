@@ -1,6 +1,7 @@
 package com.example.ai
 
 import com.example.core.params.ParameterRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -78,8 +79,8 @@ object LanAiEngine {
             }
             try {
                 val code = conn.responseCode
-                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = CloudModelDiscovery.readBoundedText(stream, maxChars = 524_288)
                 if (code !in 200..299) {
                     error("Réponse HTTP $code sur ${config.protocol.modelsPath}")
                 }
@@ -94,6 +95,7 @@ object LanAiEngine {
                 conn.disconnect()
             }
         }.getOrElse { err ->
+            if (err is CancellationException) throw err
             val msg = err.message ?: "Serveur LAN inaccessible"
             val hint = if (msg.contains("CLEARTEXT", ignoreCase = true)) {
                 "Android 9+ bloque HTTP en clair par défaut : utilisez HTTPS sur votre LAN (ex. Tailscale / proxy TLS)."
@@ -184,8 +186,8 @@ object LanAiEngine {
             try {
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
                 val code = conn.responseCode
-                val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = CloudModelDiscovery.readBoundedText(stream, maxChars = 524_288)
                 if (code !in 200..299) error("Erreur HTTP $code du serveur LAN")
                 val json = JSONObject(text)
                 when (config.protocol) {
@@ -201,6 +203,7 @@ object LanAiEngine {
         }
 
         val rawContent = rawResult.getOrElse { err ->
+            if (err is CancellationException) throw err
             val msg = err.message ?: "Serveur LAN inaccessible"
             val hint = if (msg.contains("CLEARTEXT", ignoreCase = true)) {
                 "HTTP en clair bloqué par Android 9+ : utilisez HTTPS sur votre LAN."

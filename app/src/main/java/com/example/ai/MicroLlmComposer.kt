@@ -219,33 +219,71 @@ object MicroLlmComposer {
         if (synthSpec.isNotEmpty()) {
             actions.addAll(parseCompactSynth(synthSpec))
         }
-        return AiActionValidator.ParsedPlan(summary = summary, actions = actions, rejectedCount = rejected)
+        val durSec = root.optInt("dur", 0)
+        if (durSec > 0) {
+            actions.add(
+                AiAction.SetTargetDuration(
+                    durationSeconds = durSec.coerceIn(8, 600),
+                    arrangementSummary = root.optString("arrangement").trim().ifBlank { "${durSec.coerceIn(8, 600)}s structurées" },
+                ),
+            )
+        }
+        val masterId = root.optString("master").trim().lowercase()
+        if (masterId.isNotEmpty()) {
+            val profile = MasteringProfile.entries.firstOrNull { it.id == masterId }
+            if (profile != null) actions.add(AiAction.SetMasteringProfile(profile)) else rejected++
+        }
+        val macroId = root.optString("macro").trim().lowercase()
+        if (macroId.isNotEmpty()) {
+            val macro = InstantLiveMacro.entries.firstOrNull { it.id == macroId }
+            if (macro != null) actions.add(AiAction.TriggerLiveMacro(macro)) else rejected++
+        }
+        val scriptText = root.optString("script")
+            .ifBlank { root.optString("arrangement") }
+            .trim()
+            .take(1500)
+        val suggestions = AiActionValidator.parseSuggestionsArray(root.optJSONArray("suggestions"))
+
+        return AiActionValidator.ParsedPlan(
+            summary = summary,
+            actions = actions,
+            rejectedCount = rejected,
+            scriptText = scriptText,
+            suggestions = suggestions,
+        )
     }
 
     /**
      * Si un micro-modèle produit un début de partition valide mais omet la basse ou le synthé alors que
-     * la demande parle explicitement de mélodie/partition/score, complète proprement les couches manquantes.
+     * la demande parle explicitement de mélodie/partition/score, complète proprement les couches manquantes,
+     * et garantit la présence d'un script lisible et de suggestions d'évolution.
      */
     fun enrichIfPartial(
         prompt: String,
         context: StudioAiContext,
         plan: AiPlanResult,
     ): AiPlanResult {
+        if (plan.actions.isEmpty()) return plan
         val low = prompt.lowercase()
-        val wantsScore = listOf("mélod", "melod", "partition", "score", "accord", "compl").any { low.contains(it) }
-        if (!wantsScore || plan.actions.isEmpty()) return plan
+        val wantsScore = listOf("mélod", "melod", "partition", "score", "accord", "compl", "morceau", "musique", "suno")
+            .any { low.contains(it) }
 
         val hasBass = plan.actions.any { it is AiAction.SetBassStep }
         val hasSynth = plan.actions.any { it is AiAction.SetSynthStep }
-        if (hasBass && hasSynth) return plan
+        val needCompletion = wantsScore && (!hasBass || !hasSynth)
+        val needMeta = plan.scriptText.isBlank() || plan.suggestions.isEmpty()
+
+        if (!needCompletion && !needMeta) return plan
 
         val helper = OfflineMusicalFallback.generatePlan("$prompt mélodie", context)
         val extras = mutableListOf<AiAction>()
-        if (!hasBass) extras.addAll(helper.actions.filterIsInstance<AiAction.SetBassStep>())
-        if (!hasSynth) extras.addAll(helper.actions.filterIsInstance<AiAction.SetSynthStep>())
-        if (extras.isEmpty()) return plan
+        if (needCompletion) {
+            if (!hasBass) extras.addAll(helper.actions.filterIsInstance<AiAction.SetBassStep>())
+            if (!hasSynth) extras.addAll(helper.actions.filterIsInstance<AiAction.SetSynthStep>())
+        }
 
         val note = when {
+            extras.isEmpty() -> ""
             !hasBass && !hasSynth -> " (basse & synthé complétés)"
             !hasBass -> " (basse complétée)"
             else -> " (synthé complété)"
@@ -253,6 +291,8 @@ object MicroLlmComposer {
         return plan.copy(
             summary = plan.summary + note,
             actions = plan.actions + extras,
+            scriptText = plan.scriptText.ifBlank { helper.scriptText },
+            suggestions = if (plan.suggestions.isNotEmpty()) plan.suggestions else helper.suggestions,
         )
     }
 

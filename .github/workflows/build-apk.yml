@@ -50,24 +50,87 @@ jobs:
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n8933bad161af4178b1185d1a37fbf41ea5269c55\n" > "$SDK_DIR/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
 
-          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | sdkmanager --licenses > /dev/null
+          # Use a heredoc instead of piping printf/yes to avoid SIGPIPE (exit 141) under bash pipefail
+          sdkmanager --licenses <<'EOF' > /dev/null
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          EOF
 
           SDK_LIST="$(sdkmanager --list)"
-          case "$SDK_LIST" in
-            *"platforms;android-37.0"*) PLATFORM_PKG="platforms;android-37.0" ;;
-            *"platforms;android-37"*)   PLATFORM_PKG="platforms;android-37" ;;
-            *)
-              echo "Error: neither platforms;android-37.0 nor platforms;android-37 is available in sdkmanager."
-              exit 1
-              ;;
-          esac
+          CHANNEL_FLAG=""
+          PLATFORM_PKG=""
+          for candidate in "platforms;android-37.0" "platforms;android-37"; do
+            if grep -Fq "$candidate" <<< "$SDK_LIST"; then
+              PLATFORM_PKG="$candidate"
+              break
+            fi
+          done
+          if [ -z "$PLATFORM_PKG" ]; then
+            PLATFORM_PKG="$(grep -Eo 'platforms;android-37[^[:space:]|]*' <<< "$SDK_LIST" | head -n 1 || true)"
+          fi
+          if [ -z "$PLATFORM_PKG" ]; then
+            SDK_LIST="$(sdkmanager --list --channel=1)"
+            CHANNEL_FLAG="--channel=1"
+            PLATFORM_PKG="$(grep -Eo 'platforms;android-37[^[:space:]|]*' <<< "$SDK_LIST" | head -n 1 || true)"
+          fi
+          if [ -z "$PLATFORM_PKG" ]; then
+            echo "Error: no Android 37 platform package found in sdkmanager."
+            exit 1
+          fi
 
-          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | sdkmanager "platform-tools" "build-tools;37.0.0" "$PLATFORM_PKG"
+          if grep -Fq "build-tools;37.0.0" <<< "$SDK_LIST"; then
+            BUILD_TOOLS_PKG="build-tools;37.0.0"
+          else
+            BUILD_TOOLS_PKG="$(grep -Eo 'build-tools;37[^[:space:]|]*' <<< "$SDK_LIST" | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$BUILD_TOOLS_PKG" ]; then
+            BUILD_TOOLS_PKG="$(grep -Eo 'build-tools;36[^[:space:]|]*' <<< "$SDK_LIST" | sort -V | tail -n 1 || true)"
+          fi
+
+          echo "Installing SDK packages: platform-tools $BUILD_TOOLS_PKG $PLATFORM_PKG ($CHANNEL_FLAG)"
+          sdkmanager $CHANNEL_FLAG "platform-tools" ${BUILD_TOOLS_PKG:+"$BUILD_TOOLS_PKG"} "$PLATFORM_PKG" <<'EOF'
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          y
+          EOF
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.3.1"
 
       - name: Restore and verify debug keystore
         shell: bash
@@ -115,6 +178,7 @@ jobs:
           "$GRADLE_CMD" --version
           "$GRADLE_CMD" :app:testDebugUnitTest :app:assembleDebug \
             --no-daemon \
+            --no-configuration-cache \
             --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             --stacktrace

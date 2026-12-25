@@ -186,7 +186,7 @@ class FirebaseGeminiAiEngine {
         val t0 = System.nanoTime()
         val userPrompt = buildString {
             append("Demande : ").append(prompt).append('\n')
-            append("Mode : ").append(mode.label).append('\n')
+            append("Mode : ").append(mode.label).append(" (Contrôle : ").append(context.controlMode.label).append(")\n")
             append("Contexte studio : BPM=").append(context.bpm)
             append(", Swing=").append(context.swingPercent).append('%')
             append(", Kit=").append(context.kitId)
@@ -195,6 +195,9 @@ class FirebaseGeminiAiEngine {
             append(", Basse=").append(context.bassPresetId)
             append(", Synthé=").append(context.synthPresetId)
             append(", Longueur=").append(context.patternLengthSteps).append(" pas.")
+            if (context.librarySamplesSummary.isNotEmpty()) {
+                append("\nBibliothèque utilisateur : ").append(context.librarySamplesSummary.joinToString(", "))
+            }
         }
 
         return try {

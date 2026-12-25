@@ -81,20 +81,19 @@ object AiActionValidator {
         } else null
 
         val arr = root.optJSONArray("actions") ?: JSONArray()
-        if (arr.length() == 0 && compactPlan != null && compactPlan.actions.isNotEmpty()) {
-            return@runCatching compactPlan
-        }
-
         val summary = root.optString("summary")
             .ifBlank { root.optString("s") }
+            .ifBlank { compactPlan?.summary.orEmpty() }
             .trim()
             .take(280)
             .ifBlank { "Plan d'actions prêt à appliquer." }
         val scriptText = root.optString("script")
             .ifBlank { root.optString("arrangement") }
+            .ifBlank { compactPlan?.scriptText.orEmpty() }
             .trim()
             .take(1500)
-        val suggestions = parseSuggestions(root.optJSONArray("suggestions"))
+        val parsedSuggestions = parseSuggestionsArray(root.optJSONArray("suggestions"))
+        val suggestions = if (parsedSuggestions.isNotEmpty()) parsedSuggestions else compactPlan?.suggestions.orEmpty()
 
         val valid = ArrayList<AiAction>(arr.length().coerceAtMost(128))
         var rejected = 0
@@ -113,12 +112,12 @@ object AiActionValidator {
             summary = summary,
             actions = combined,
             rejectedCount = rejected + (compactPlan?.rejectedCount ?: 0),
-            scriptText = scriptText.ifBlank { compactPlan?.scriptText.orEmpty() },
-            suggestions = if (suggestions.isNotEmpty()) suggestions else compactPlan?.suggestions.orEmpty(),
+            scriptText = scriptText,
+            suggestions = suggestions,
         )
     }
 
-    private fun parseSuggestions(arr: JSONArray?): List<AiSuggestionChip> {
+    internal fun parseSuggestionsArray(arr: JSONArray?): List<AiSuggestionChip> {
         if (arr == null) return emptyList()
         val out = mutableListOf<AiSuggestionChip>()
         for (i in 0 until arr.length().coerceAtMost(4)) {
@@ -278,8 +277,10 @@ object AiActionValidator {
                 is AiAction.SetDrumStep -> {
                     val pat = current.activePattern ?: continue
                     val tracks = pat.tracks.toMutableList()
-                    val trk = pat.track(action.padIndex)
+                    if (action.padIndex !in tracks.indices) continue
+                    val trk = tracks[action.padIndex]
                     val steps = trk.steps.toMutableList()
+                    if (action.stepIndex !in steps.indices) continue
                     steps[action.stepIndex] = steps[action.stepIndex].copy(
                         active = action.active,
                         velocity = action.velocity.coerceIn(0.1f, 1f),
@@ -291,16 +292,18 @@ object AiActionValidator {
                 is AiAction.ClearTrack -> {
                     val pat = current.activePattern ?: continue
                     val tracks = pat.tracks.toMutableList()
-                    val trk = pat.track(action.padIndex)
+                    if (action.padIndex !in tracks.indices) continue
+                    val trk = tracks[action.padIndex]
                     tracks[action.padIndex] = trk.copy(steps = trk.steps.map { it.copy(active = false) })
                     val updatedPat = pat.copy(tracks = tracks)
                     current.copy(patterns = current.patterns.map { if (it.id == updatedPat.id) updatedPat else it })
                 }
                 is AiAction.SetBassStep -> {
+                    val steps = current.bassPattern.steps.toMutableList()
+                    if (action.stepIndex !in steps.indices) continue
                     val (qMidi, qCents) = if (current.bassParams.scaleLock) {
                         MusicTheory.quantizeMidiToScale(action.midiNote, current.bassParams.rootNote, current.bassParams.scale)
                     } else action.midiNote to 0f
-                    val steps = current.bassPattern.steps.toMutableList()
                     steps[action.stepIndex] = steps[action.stepIndex].copy(
                         active = action.active,
                         midiNote = qMidi,
@@ -314,6 +317,7 @@ object AiActionValidator {
                 }
                 is AiAction.SetSynthStep -> {
                     val steps = current.synthPattern.steps.toMutableList()
+                    if (action.stepIndex !in steps.indices) continue
                     steps[action.stepIndex] = steps[action.stepIndex].copy(
                         active = action.active,
                         chordDegree = action.chordDegree.coerceIn(0, 6),

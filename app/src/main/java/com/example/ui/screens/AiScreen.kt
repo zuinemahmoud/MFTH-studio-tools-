@@ -97,6 +97,7 @@ fun AiScreen(
     hfTokenMasked: String?,
     isBusy: Boolean,
     pendingPlan: AiPlanResult?,
+    lastAppliedPlan: AiPlanResult? = null,
     history: List<AiHistoryItem>,
     canUndo: Boolean,
     deviceCapability: DeviceAiCapability?,
@@ -613,6 +614,13 @@ fun AiScreen(
                                 onRunSuggestion = { sugPrompt -> sendPromptNow(sugPrompt) },
                             )
                         }
+                    } else if (lastAppliedPlan != null && (lastAppliedPlan.scriptText.isNotBlank() || lastAppliedPlan.suggestions.isNotEmpty())) {
+                        item(key = "last_applied_script") {
+                            AppliedScriptCard(
+                                plan = lastAppliedPlan,
+                                onRunSuggestion = { sugPrompt -> sendPromptNow(sugPrompt) },
+                            )
+                        }
                     }
 
                     // Historique
@@ -711,6 +719,60 @@ fun AiScreen(
             }
 
             item(key = "bottom_spacer") { Spacer(Modifier.height(18.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun AppliedScriptCard(
+    plan: AiPlanResult,
+    onRunSuggestion: (String) -> Unit,
+) {
+    val tokens = PulseForgeTheme.tokens
+    Surface(
+        color = tokens.surfaceElevated,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, tokens.accentPrimary.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .testTag("ai_last_applied_script_card"),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Dernier script appliqué · ${plan.sourceLabel}",
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.accentPrimary,
+            )
+            Text(plan.summary, style = MaterialTheme.typography.bodySmall, color = tokens.textPrimary)
+            if (plan.scriptText.isNotBlank()) {
+                Surface(
+                    color = tokens.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, tokens.border, RoundedCornerShape(10.dp)),
+                ) {
+                    Text(
+                        text = plan.scriptText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = tokens.textSecondary,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+            if (plan.suggestions.isNotEmpty()) {
+                Text("Suites suggérées (1 tap) :", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    plan.suggestions.forEach { sug ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { onRunSuggestion(sug.prompt) },
+                            label = { Text(sug.label, maxLines = 1) },
+                        )
+                    }
+                }
+            }
         }
     }
 }

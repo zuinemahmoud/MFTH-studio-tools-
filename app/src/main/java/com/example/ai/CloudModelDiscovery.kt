@@ -1,10 +1,12 @@
 package com.example.ai
 
 import com.example.library.SampleDownloader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -185,7 +187,7 @@ object CloudModelDiscovery {
             try {
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val body = readBoundedText(stream, maxChars = 1_048_576)
                 if (code !in 200..299) {
                     val hint = when (code) {
                         401, 403 -> "Clé API requise ou refusée ($code) pour lister les modèles."
@@ -203,6 +205,7 @@ object CloudModelDiscovery {
 
         val latency = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
         val body = response.getOrElse { err ->
+            if (err is CancellationException) throw err
             return@withContext CloudDiscoveryResult(
                 models = emptyList(),
                 modelsUrlUsed = modelsUrl,
@@ -228,6 +231,22 @@ object CloudModelDiscovery {
             latencyMs = latency,
             errorMessage = if (parsed.isEmpty()) "Aucun modèle retourné par cet endpoint." else null,
         )
+    }
+
+    internal fun readBoundedText(stream: InputStream?, maxChars: Int = 524_288): String {
+        if (stream == null) return ""
+        return stream.bufferedReader(Charsets.UTF_8).use { reader ->
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            var remaining = maxChars
+            while (remaining > 0) {
+                val read = reader.read(buf, 0, minOf(buf.size, remaining))
+                if (read < 0) break
+                sb.append(buf, 0, read)
+                remaining -= read
+            }
+            sb.toString()
+        }
     }
 
     fun parseModelsJson(

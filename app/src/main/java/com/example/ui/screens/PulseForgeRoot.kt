@@ -498,6 +498,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 hfTokenMasked = ui.hfTokenMasked,
                                 isBusy = ui.isAiBusy,
                                 pendingPlan = ui.pendingAiPlan,
+                                lastAppliedPlan = ui.lastAppliedAiPlan,
                                 history = ui.aiHistory,
                                 canUndo = ui.canUndo,
                                 deviceCapability = ui.deviceAiCapability,
@@ -790,6 +791,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
             canUndo = ui.canUndo,
             streamingPreview = geminiStreamingPreview.ifBlank { localRuntimeState.streamingPreview },
             pendingPlan = ui.pendingAiPlan,
+            lastAppliedPlan = ui.lastAppliedAiPlan,
             onSelectControlMode = viewModel::setAiControlMode,
             onToggleAutoApply = viewModel::setAiAutoApplyQuickActions,
             onSendPrompt = { p ->

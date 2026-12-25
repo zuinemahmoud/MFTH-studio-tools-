@@ -2,6 +2,7 @@ package com.example.ai
 
 import com.example.core.params.ParameterRegistry
 import com.example.library.SampleDownloader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -96,20 +97,12 @@ class CloudAiEngine(
                     usedFallback = false,
                     fallbackReason = null,
                     inferenceLatencyMs = latencyMs,
+                    scriptText = parsed.scriptText,
+                    suggestions = parsed.suggestions,
                 )
                 return@withContext MicroLlmComposer.enrichIfPartial(prompt, context, basePlan)
             }
             AiProviderType.GEMINI_COMPAT, AiProviderType.OPENAI_COMPAT -> Unit
-        }
-
-        val apiKey = keyVault.loadKey(config.provider.id)
-        if (apiKey.isNullOrBlank()) {
-            return@withContext fallbackOrError(
-                prompt,
-                context,
-                config,
-                "Aucune clé API chiffrée enregistrée pour ${config.provider.label}.",
-            )
         }
 
         val rawEndpoint = config.endpointUrl.trim()
@@ -123,6 +116,16 @@ class CloudAiEngine(
             )
         }
         val endpoint = CloudModelDiscovery.normalizeChatEndpoint(rawEndpoint, config.provider, config.modelId)
+
+        val apiKey = keyVault.loadKey(config.provider.id)?.trim().orEmpty()
+        if (apiKey.isBlank() && endpointRequiresKey(endpoint, config.provider)) {
+            return@withContext fallbackOrError(
+                prompt,
+                context,
+                config,
+                "Aucune clé API chiffrée enregistrée pour ${config.provider.label}.",
+            )
+        }
 
         if (config.modelId.isBlank()) {
             return@withContext fallbackOrError(
@@ -139,11 +142,11 @@ class CloudAiEngine(
             when (config.provider) {
                 AiProviderType.OPENAI_COMPAT -> callOpenAiCompat(endpoint, config.modelId.trim(), apiKey, systemInstruction, prompt)
                 AiProviderType.GEMINI_COMPAT -> callGeminiCompat(endpoint, apiKey, systemInstruction, prompt)
-                else -> ""
             }
         }
 
         val rawText = responseTextResult.getOrElse { err ->
+            if (err is CancellationException) throw err
             return@withContext fallbackOrError(
                 prompt,
                 context,
@@ -241,16 +244,53 @@ class CloudAiEngine(
             )
         }.toString()
 
+        val headers = if (apiKey.isNotBlank()) mapOf("Authorization" to "Bearer $apiKey") else emptyMap()
         val raw = postJson(
             endpoint = endpoint,
             body = body,
-            headers = mapOf("Authorization" to "Bearer $apiKey"),
+            headers = headers,
         )
-        val json = JSONObject(raw)
-        return json.getJSONArray("choices")
-            .getJSONObject(0)
-            .getJSONObject("message")
-            .getString("content")
+        return extractOpenAiAssistantText(JSONObject(raw))
+    }
+
+    private fun endpointRequiresKey(endpoint: String, provider: AiProviderType): Boolean {
+        if (provider == AiProviderType.GEMINI_COMPAT) return true
+        val host = runCatching { URL(endpoint).host.lowercase() }.getOrDefault("")
+        val knownKeyHosts = listOf(
+            "api.openai.com",
+            "openrouter.ai",
+            "api.groq.com",
+            "api.cerebras.ai",
+            "api.mistral.ai",
+            "integrate.api.nvidia.com",
+            "models.inference.ai.azure.com",
+        )
+        return knownKeyHosts.any { host == it || host.endsWith(".$it") }
+    }
+
+    private fun extractOpenAiAssistantText(json: JSONObject): String {
+        val choice = json.optJSONArray("choices")?.optJSONObject(0)
+            ?: error("Réponse cloud sans champ choices.")
+        val msg = choice.optJSONObject("message")
+        if (msg != null) {
+            val contentVal = msg.opt("content")
+            when (contentVal) {
+                is String -> if (contentVal.isNotBlank()) return contentVal
+                is JSONArray -> {
+                    val joined = buildString {
+                        for (i in 0 until contentVal.length()) {
+                            val part = contentVal.optJSONObject(i)
+                            val txt = part?.optString("text")?.ifBlank { part.optString("content") }.orEmpty()
+                            if (txt.isNotEmpty()) append(txt)
+                        }
+                    }
+                    if (joined.isNotBlank()) return joined
+                }
+            }
+            val reasoning = msg.optString("reasoning_content")
+            if (reasoning.isNotBlank()) return reasoning
+        }
+        return choice.optString("text").ifBlank { error("Contenu vide retourné par le modèle.") }
     }
 
     private fun callGeminiCompat(
@@ -307,7 +347,7 @@ class CloudAiEngine(
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val text = CloudModelDiscovery.readBoundedText(stream, maxChars = 524_288)
             if (code !in 200..299) {
                 val hint = when (code) {
                     401, 403 -> "clé API refusée ($code)"

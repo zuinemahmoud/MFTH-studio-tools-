@@ -206,7 +206,7 @@ object ProjectJsonCodec {
                         id = UUID.randomUUID().toString(),
                         patternId = so.optString("patternId", ""),
                         orderIndex = so.optInt("orderIndex", i),
-                        repeats = so.optInt("repeats", 1).coerceIn(1, 8),
+                        repeats = so.optInt("repeats", 1).coerceIn(1, 64),
                     ),
                 )
             }
@@ -222,7 +222,7 @@ object ProjectJsonCodec {
             name = root.optString("name", "Projet importé").take(64),
             bpm = root.optInt("bpm", 120).coerceIn(MIN_BPM, MAX_BPM),
             swingPercent = root.optInt("swingPercent", 50).coerceIn(50, 75),
-            masterGain = root.optDouble("masterGain", 0.85).toFloat().coerceIn(0f, 1.5f),
+            masterGain = root.optDouble("masterGain", 0.85).toFloat().coerceIn(0f, 1.2f),
             kitType = kit,
             pads = defaultPads,
             patterns = patterns,

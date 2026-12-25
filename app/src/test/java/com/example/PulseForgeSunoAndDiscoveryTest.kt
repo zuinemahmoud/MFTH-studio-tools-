@@ -3,18 +3,25 @@ package com.example
 import com.example.ai.AiAction
 import com.example.ai.AiActionValidator
 import com.example.ai.AiControlMode
+import com.example.ai.AiPlanResult
 import com.example.ai.AiProviderType
 import com.example.ai.CloudModelDiscovery
 import com.example.ai.InstantLiveMacro
 import com.example.ai.MasteringProfile
+import com.example.ai.MicroLlmComposer
 import com.example.ai.OfflineMusicalFallback
 import com.example.ai.SmartActionType
 import com.example.ai.SmartFloatingAdvisor
 import com.example.ai.StudioAiContext
+import com.example.export.ProjectJsonCodec
 import com.example.fx.FxType
 import com.example.fx.MixerBus
+import com.example.sequencer.PatternData
 import com.example.sequencer.ProjectState
 import com.example.sequencer.SequencerMath
+import com.example.sequencer.SongEntry
+import com.example.sequencer.StepData
+import com.example.sequencer.TrackData
 import com.example.ui.StudioDestination
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -271,5 +279,127 @@ class PulseForgeSunoAndDiscoveryTest {
             controlMode = AiControlMode.AUTOMATIC,
         )
         assertEquals("AUTO", autoRec.badgeText)
+    }
+
+    @Test
+    fun aiActionValidator_compactJsonPreservesScriptSuggestionsDurationAndMastering() {
+        val compactJson = """
+            {
+              "bpm": 128,
+              "k": "808",
+              "sc": "minor",
+              "r": 2,
+              "d": { "0": "x...x...x...x...", "2": "..x...x...x...x." },
+              "b": "0:38a 4:38 8:41s 12:38",
+              "y": "0:0c 8:4n",
+              "dur": 90,
+              "master": "warm_analog",
+              "macro": "drop",
+              "script": "• Script compact conservé",
+              "suggestions": [
+                { "label": "Plus sombre", "prompt": "Rend la ligne plus sombre" },
+                "Ajouter reverb"
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = AiActionValidator.parseAndValidateJson(compactJson).getOrThrow()
+        assertTrue(parsed.scriptText.contains("Script compact conservé"))
+        assertEquals(2, parsed.suggestions.size)
+        assertEquals("Plus sombre", parsed.suggestions[0].label)
+        assertTrue(parsed.actions.any { it is AiAction.SetTargetDuration && it.durationSeconds == 90 })
+        assertTrue(parsed.actions.any { it is AiAction.SetMasteringProfile && it.profile == MasteringProfile.WARM_ANALOG })
+        assertTrue(parsed.actions.any { it is AiAction.TriggerLiveMacro && it.macro == InstantLiveMacro.DROP })
+        assertTrue(parsed.actions.any { it is AiAction.SetDrumStep })
+        assertTrue(parsed.actions.any { it is AiAction.SetBassStep })
+        assertTrue(parsed.actions.any { it is AiAction.SetSynthStep })
+    }
+
+    @Test
+    fun microLlmComposer_enrichIfPartialPopulatesScriptAndSuggestionsEvenWhenTracksExist() {
+        val ctx = StudioAiContext(
+            bpm = 124,
+            swingPercent = 54,
+            kitId = "808",
+            rootNote = 0,
+            scaleId = "minor",
+            bassPresetId = "sub_808",
+            synthPresetId = "pad",
+            patternLengthSteps = 16,
+        )
+        val planWithoutMeta = AiPlanResult(
+            summary = "Groove complet",
+            actions = listOf(
+                AiAction.SetDrumStep(0, 0, true),
+                AiAction.SetBassStep(0, true, 36),
+                AiAction.SetSynthStep(0, true, 0),
+            ),
+            sourceLabel = "MicroLLM",
+            usedFallback = false,
+            scriptText = "",
+            suggestions = emptyList(),
+        )
+
+        val enriched = MicroLlmComposer.enrichIfPartial("Compose une musique house", ctx, planWithoutMeta)
+        assertTrue(enriched.scriptText.isNotBlank())
+        assertTrue(enriched.suggestions.isNotEmpty())
+        assertEquals(3, enriched.actions.size)
+    }
+
+    @Test
+    fun projectJsonCodec_preserves64RepeatsAndClampsMasterGain() {
+        val base = baseProject().copy(
+            masterGain = 1.5f,
+            songMode = true,
+            songChain = listOf(
+                SongEntry(
+                    id = "s1",
+                    patternId = "pat_suno",
+                    orderIndex = 0,
+                    repeats = 42,
+                ),
+            ),
+        )
+        val json = ProjectJsonCodec.encode(base)
+        val decoded = ProjectJsonCodec.decode(json).getOrThrow()
+        assertEquals(42, decoded.songChain.first().repeats)
+        assertEquals(1.2f, decoded.masterGain, 0.001f)
+    }
+
+    @Test
+    fun aiActionValidator_applyActionsIgnoresOutOfBoundsTracksAndStepsSafely() {
+        val undersizedPattern = PatternData(
+            id = "pat_small",
+            name = "Small",
+            orderIndex = 0,
+            lengthSteps = 4,
+            tracks = listOf(
+                TrackData(
+                    padIndex = 0,
+                    lengthSteps = 4,
+                    steps = List(4) { StepData(index = it) },
+                ),
+            ),
+        )
+        val smallProject = baseProject().copy(
+            patterns = listOf(undersizedPattern),
+            activePatternId = undersizedPattern.id,
+        )
+        val actions = listOf(
+            AiAction.SetDrumStep(padIndex = 12, stepIndex = 0, active = true),
+            AiAction.SetDrumStep(padIndex = 0, stepIndex = 15, active = true),
+            AiAction.ClearTrack(padIndex = 10),
+            AiAction.SetBassStep(stepIndex = 20, active = true, midiNote = 40),
+            AiAction.SetSynthStep(stepIndex = 20, active = true, chordDegree = 2),
+        )
+        val result = AiActionValidator.applyActions(smallProject, actions)
+        assertEquals(1, result.activePattern?.tracks?.size)
+    }
+
+    @Test
+    fun cloudModelDiscovery_readBoundedTextCapsOversizedStreams() {
+        val payload = "A".repeat(5000).toByteArray(Charsets.UTF_8)
+        val text = CloudModelDiscovery.readBoundedText(ByteArrayInputStream(payload), maxChars = 1024)
+        assertEquals(1024, text.length)
     }
 }
