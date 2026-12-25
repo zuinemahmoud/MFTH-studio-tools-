@@ -31,7 +31,9 @@ jobs:
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
 
       - name: Accept Android SDK licenses and install SDK 37
         shell: bash
@@ -114,9 +116,13 @@ jobs:
           if [ -z "$BUILD_TOOLS_PKG" ]; then
             BUILD_TOOLS_PKG="$(grep -Eo 'build-tools;36[^[:space:]|]*' <<< "$SDK_LIST" | sort -V | tail -n 1 || true)"
           fi
+          if [ -z "$BUILD_TOOLS_PKG" ]; then
+            echo "Error: no compatible Android Build Tools package found in sdkmanager."
+            exit 1
+          fi
 
           echo "Installing SDK packages: platform-tools $BUILD_TOOLS_PKG $PLATFORM_PKG ($CHANNEL_FLAG)"
-          sdkmanager $CHANNEL_FLAG "platform-tools" ${BUILD_TOOLS_PKG:+"$BUILD_TOOLS_PKG"} "$PLATFORM_PKG" <<'EOF'
+          sdkmanager $CHANNEL_FLAG "platform-tools" "$BUILD_TOOLS_PKG" "$PLATFORM_PKG" <<'EOF'
           y
           y
           y
@@ -167,23 +173,37 @@ jobs:
             cp .env.example .env
           fi
 
-      - name: Run unit tests & build Debug APK
+      - name: Check Gradle & JDK environment
         shell: bash
         run: |
-          GRADLE_CMD="gradle"
-          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            GRADLE_CMD="./gradlew"
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Error: Gradle wrapper files are missing."
+            exit 1
           fi
-          echo "Using Gradle command: $GRADLE_CMD"
-          "$GRADLE_CMD" --version
-          "$GRADLE_CMD" :app:testDebugUnitTest :app:assembleDebug \
+          ./gradlew --version
+          java -version
+
+      - name: Run unit tests
+        shell: bash
+        run: |
+          ./gradlew :app:testDebugUnitTest \
             --no-daemon \
             --no-configuration-cache \
             --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             --stacktrace
 
-      - name: Verify APK output & write summary
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --stacktrace
+
+      - name: Verify APK, signature, SHA-256 & build report
         shell: bash
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
@@ -191,27 +211,63 @@ jobs:
             echo "Error: APK missing or empty at $APK_PATH"
             exit 1
           fi
+
           APK_BYTES=$(wc -c < "$APK_PATH")
-          if [ "$APK_BYTES" -le 0 ]; then
-            echo "Error: APK size is 0 bytes"
-            exit 1
-          fi
           APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
           APK_SHA=$(sha256sum "$APK_PATH" | cut -d' ' -f1)
-          echo "Verified APK: $APK_PATH ($APK_SIZE, $APK_BYTES bytes)"
-          echo "SHA-256: $APK_SHA"
+
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "Error: apksigner not found under $SDK_DIR/build-tools"
+            exit 1
+          fi
+          SIG_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")"
+          echo "$SIG_OUTPUT"
+
+          TEST_SUMMARY="$(python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          tests = failures = errors = skipped = 0
+          for f in files:
+              root = ET.parse(f).getroot()
+              tests += int(root.attrib.get("tests", 0))
+              failures += int(root.attrib.get("failures", 0))
+              errors += int(root.attrib.get("errors", 0))
+              skipped += int(root.attrib.get("skipped", 0))
+          print(f"Suites: {len(files)} | Tests: {tests} | Failures: {failures} | Errors: {errors} | Skipped: {skipped}")
+          PY
+          )"
+
+          BUNDLE_DIR="dist/pulseforge-apk"
+          rm -rf "$BUNDLE_DIR"
+          mkdir -p "$BUNDLE_DIR"
+          cp "$APK_PATH" "$BUNDLE_DIR/app-debug.apk"
+          printf "%s  app-debug.apk\n" "$APK_SHA" > "$BUNDLE_DIR/app-debug.apk.sha256"
+
           {
-            echo "### PulseForge Debug APK prêt"
-            echo "- **Fichier** : \`$APK_PATH\`"
+            echo "# PulseForge Debug APK — Rapport de compilation"
+            echo ""
+            echo "- **Fichier** : \`app-debug.apk\`"
             echo "- **Taille** : $APK_SIZE ($APK_BYTES octets)"
             echo "- **SHA-256** : \`$APK_SHA\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Tests unitaires** : $TEST_SUMMARY"
+            echo "- **Gradle** : $(./gradlew --version | grep -E '^Gradle ' || echo '9.3.1')"
+            echo "- **Commit** : \`${GITHUB_SHA:-local}\`"
+            echo ""
+            echo "## Vérification de signature (apksigner)"
+            echo '```text'
+            echo "$SIG_OUTPUT"
+            echo '```'
+          } > "$BUNDLE_DIR/build-report.md"
+
+          cat "$BUNDLE_DIR/build-report.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: PulseForge-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: dist/pulseforge-apk/
           if-no-files-found: error
           retention-days: 30
 
