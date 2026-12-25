@@ -27,6 +27,8 @@ object AiActionValidator {
         val summary: String,
         val actions: List<AiAction>,
         val rejectedCount: Int,
+        val scriptText: String = "",
+        val suggestions: List<AiSuggestionChip> = emptyList(),
     )
 
     /** Extrait un objet JSON depuis une réponse LLM (retire <think>, Markdown et répare les troncatures). */
@@ -88,6 +90,12 @@ object AiActionValidator {
             .trim()
             .take(280)
             .ifBlank { "Plan d'actions prêt à appliquer." }
+        val scriptText = root.optString("script")
+            .ifBlank { root.optString("arrangement") }
+            .trim()
+            .take(1500)
+        val suggestions = parseSuggestions(root.optJSONArray("suggestions"))
+
         val valid = ArrayList<AiAction>(arr.length().coerceAtMost(128))
         var rejected = 0
 
@@ -101,7 +109,36 @@ object AiActionValidator {
             if (parsed != null) valid.add(parsed) else rejected++
         }
         val combined = (compactPlan?.actions.orEmpty()) + valid
-        ParsedPlan(summary = summary, actions = combined, rejectedCount = rejected + (compactPlan?.rejectedCount ?: 0))
+        ParsedPlan(
+            summary = summary,
+            actions = combined,
+            rejectedCount = rejected + (compactPlan?.rejectedCount ?: 0),
+            scriptText = scriptText.ifBlank { compactPlan?.scriptText.orEmpty() },
+            suggestions = if (suggestions.isNotEmpty()) suggestions else compactPlan?.suggestions.orEmpty(),
+        )
+    }
+
+    private fun parseSuggestions(arr: JSONArray?): List<AiSuggestionChip> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<AiSuggestionChip>()
+        for (i in 0 until arr.length().coerceAtMost(4)) {
+            when (val item = arr.opt(i)) {
+                is JSONObject -> {
+                    val label = item.optString("label").trim().take(36)
+                    val prompt = item.optString("prompt").trim().take(240)
+                    if (label.isNotEmpty() && prompt.isNotEmpty()) {
+                        out.add(AiSuggestionChip(label, prompt))
+                    }
+                }
+                is String -> {
+                    val clean = item.trim()
+                    if (clean.isNotEmpty()) {
+                        out.add(AiSuggestionChip(clean.take(28), clean.take(240)))
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun parseSingleAction(obj: JSONObject): AiAction? {
@@ -188,6 +225,28 @@ object AiActionValidator {
                 val bus = MixerBus.entries.firstOrNull { it.id == busId } ?: return null
                 val vol = obj.optDouble("volume", 0.85).toFloat().coerceIn(0f, 1.2f)
                 AiAction.SetMixerVolume(bus, vol)
+            }
+            "assign_library_sample" -> {
+                val sampleId = obj.optString("sample_id").trim()
+                val sampleName = obj.optString("sample_name").trim().ifBlank { sampleId }
+                val pad = obj.optInt("pad_index", -1)
+                if (sampleId.isBlank() || pad !in 0 until TOTAL_PADS) return null
+                AiAction.AssignLibrarySample(sampleId, sampleName.take(24), pad)
+            }
+            "set_target_duration" -> {
+                val sec = obj.optInt("duration_seconds", 0).coerceIn(8, 600)
+                val arrangement = obj.optString("arrangement").trim().take(80)
+                AiAction.SetTargetDuration(sec, arrangement.ifBlank { "${sec}s structurées" })
+            }
+            "set_mastering_profile" -> {
+                val profileId = obj.optString("profile_id").trim().lowercase()
+                val profile = MasteringProfile.entries.firstOrNull { it.id == profileId } ?: return null
+                AiAction.SetMasteringProfile(profile)
+            }
+            "trigger_live_macro" -> {
+                val macroId = obj.optString("macro_id").trim().lowercase()
+                val macro = InstantLiveMacro.entries.firstOrNull { it.id == macroId } ?: return null
+                AiAction.TriggerLiveMacro(macro)
             }
             else -> null
         }
@@ -285,8 +344,87 @@ object AiActionValidator {
                     val mg = if (action.bus == MixerBus.MASTER) action.volume.coerceIn(0f, 1.2f) else current.masterGain
                     current.copy(mixerChannels = channels, masterGain = mg)
                 }
+                is AiAction.AssignLibrarySample -> {
+                    val shortName = action.sampleName.uppercase()
+                        .replace(Regex("[^A-Z0-9]"), "")
+                        .take(6)
+                        .ifBlank { "LIB" }
+                    current.copy(
+                        pads = current.pads.map { p ->
+                            if (p.padIndex == action.padIndex) {
+                                p.copy(name = action.sampleName.take(18), shortName = shortName)
+                            } else p
+                        },
+                    )
+                }
+                is AiAction.SetTargetDuration -> {
+                    val pat = current.activePattern ?: current.patterns.firstOrNull()
+                    if (pat == null) {
+                        current
+                    } else {
+                        val barSec = (60.0 / current.bpm.coerceIn(MIN_BPM, MAX_BPM)) * pat.timeSignature.numerator.coerceAtLeast(1)
+                        val barsNeeded = kotlin.math.ceil(action.durationSeconds / barSec.coerceAtLeast(0.5))
+                            .toInt()
+                            .coerceIn(1, 64)
+                        val songList = listOf(
+                            com.example.sequencer.SongEntry(
+                                id = "ai_song_${pat.id}",
+                                patternId = pat.id,
+                                orderIndex = 0,
+                                repeats = barsNeeded,
+                            ),
+                        )
+                        current.copy(songChain = songList, songMode = action.durationSeconds >= 20)
+                    }
+                }
+                is AiAction.SetMasteringProfile -> {
+                    applyMasteringProfile(current, action.profile)
+                }
+                is AiAction.TriggerLiveMacro -> {
+                    com.example.live.StudioQuickTransforms.applyInstantMacro(current, action.macro)
+                }
             }
         }
         return current
+    }
+
+    private fun applyMasteringProfile(project: ProjectState, profile: MasteringProfile): ProjectState {
+        val rack = project.fxRack.toMutableMap()
+        val masterList = rack[MixerBus.MASTER].orEmpty().toMutableList()
+
+        fun upsertFx(list: MutableList<FxSlot>, type: FxType, bypass: Boolean, v1: Float, v2: Float, mix: Float) {
+            val idx = list.indexOfFirst { it.type == type }
+            val slot = if (idx >= 0) {
+                list[idx].copy(bypass = bypass, p1 = v1, p2 = v2, mix = mix)
+            } else {
+                FxSlot("fx_master_${type.id}", type, bypass = bypass, p1 = v1, p2 = v2, mix = mix)
+            }
+            if (idx >= 0) list[idx] = slot else list.add(slot)
+        }
+
+        when (profile) {
+            MasteringProfile.PUNCHY_CLUB -> {
+                upsertFx(masterList, FxType.EQ3, bypass = false, v1 = 0.62f, v2 = 0.56f, mix = 1f)
+                upsertFx(masterList, FxType.COMPRESSOR, bypass = false, v1 = 0.58f, v2 = 0.45f, mix = 0.85f)
+            }
+            MasteringProfile.WARM_ANALOG -> {
+                upsertFx(masterList, FxType.EQ3, bypass = false, v1 = 0.60f, v2 = 0.44f, mix = 0.9f)
+                upsertFx(masterList, FxType.COMPRESSOR, bypass = false, v1 = 0.42f, v2 = 0.65f, mix = 0.72f)
+            }
+            MasteringProfile.LOFI_TAPE -> {
+                upsertFx(masterList, FxType.EQ3, bypass = false, v1 = 0.55f, v2 = 0.28f, mix = 0.95f)
+                upsertFx(masterList, FxType.COMPRESSOR, bypass = false, v1 = 0.50f, v2 = 0.70f, mix = 0.75f)
+            }
+            MasteringProfile.RADIO_LOUD -> {
+                upsertFx(masterList, FxType.EQ3, bypass = false, v1 = 0.58f, v2 = 0.66f, mix = 1f)
+                upsertFx(masterList, FxType.COMPRESSOR, bypass = false, v1 = 0.75f, v2 = 0.35f, mix = 0.95f)
+            }
+            MasteringProfile.CLEAN_WIDE -> {
+                upsertFx(masterList, FxType.EQ3, bypass = false, v1 = 0.52f, v2 = 0.54f, mix = 0.7f)
+                upsertFx(masterList, FxType.COMPRESSOR, bypass = true, v1 = 0.3f, v2 = 0.5f, mix = 0.5f)
+            }
+        }
+        rack[MixerBus.MASTER] = masterList
+        return project.copy(masterGain = profile.masterGain, fxRack = rack)
     }
 }

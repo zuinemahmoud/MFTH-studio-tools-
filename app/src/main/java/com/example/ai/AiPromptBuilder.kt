@@ -4,8 +4,10 @@ import com.example.core.params.ParameterRegistry
 
 /**
  * Constructeur d'instructions système partagé entre IA locale (LiteRT-LM), LAN et Cloud BYOK.
- * Inclut un prompt ultra-compact avec exemple one-shot spécialement pensé pour les micro-LLM
- * (0.6B – 2B) afin de diviser par ~5 le nombre de tokens générés et fiabiliser le JSON.
+ * Inclut :
+ * - Un prompt ultra-compact pour les micro-LLM (0.6B–2B)
+ * - Un prompt compositeur complet façon Suno (scores, métriques, bibliothèque de samples,
+ *   durée cible, mastering, script lisible et propositions de suite).
  */
 object AiPromptBuilder {
 
@@ -33,10 +35,21 @@ object AiPromptBuilder {
     fun buildScoreSystemPrompt(ctx: StudioAiContext, compact: Boolean = false): String {
         if (compact) return buildMicroCompactPrompt(ctx, MicroScoreMode.COMPACT_SCORE)
         val paramIds = ParameterRegistry.macroAssignableTargets.joinToString(", ") { it.id }
+        val libBlock = if (ctx.librarySamplesSummary.isEmpty()) {
+            "Bibliothèque utilisateur : vide (utilise les kits génériques 808|909|lofi|trap|techno|moroccan)."
+        } else {
+            "Bibliothèque utilisateur (assignable via assign_library_sample) : ${ctx.librarySamplesSummary.joinToString("; ")}"
+        }
         return """
-            Tu es le compositeur IA de PulseForge. Réponds UNIQUEMENT par un objet JSON strict (aucun texte hors JSON) :
-            {"summary":"court résumé en français","actions":[...]}
-            Tu peux composer des partitions et mélodies complètes avec :
+            Tu es le compositeur et réalisateur IA de PulseForge (moteur façon Suno basé sur scores, métriques, bibliothèques de sons et scripts de mixage — tu ne génères pas d'audio brut, tu pilotes l'application par script JSON structuré).
+            Réponds UNIQUEMENT par un objet JSON strict (aucun texte hors JSON) :
+            {
+              "summary": "résumé musical en français",
+              "script": "script lisible en français : Style, Ambiance, Structure & Durée, Sons/Bibliothèque choisis, Chaîne de Mastering",
+              "suggestions": [{"label":"Idée courte","prompt":"Prompt précis pour la suite"}],
+              "actions": [...]
+            }
+            Actions disponibles (utilise celles pertinentes) :
             - {"type":"set_tempo","bpm":40..240}
             - {"type":"set_swing","swing":50..75}
             - {"type":"set_kit","kit_id":"808|909|lofi|trap|techno|moroccan"}
@@ -50,8 +63,13 @@ object AiPromptBuilder {
             - {"type":"set_fx_bypass","bus_id":"drums|bass|synth|master","fx_type":"reverb|delay|chorus|flanger|phaser|distortion|bitcrusher|compressor|eq3|dj_filter|gate|sidechain|stutter|tape_stop","bypass":bool}
             - {"type":"set_mixer_volume","bus_id":"drums|bass|synth|master","volume":0.0..1.2}
             - {"type":"set_param","param_id":"$paramIds","value":0.0..1.0}
+            - {"type":"assign_library_sample","sample_id":"id exact","sample_name":"nom","pad_index":0..15}
+            - {"type":"set_target_duration","duration_seconds":8..600,"arrangement":"Intro · Groove · Break · Drop"}
+            - {"type":"set_mastering_profile","profile_id":"punchy_club|warm_analog|lofi_tape|radio_loud|clean_wide"}
+            - {"type":"trigger_live_macro","macro_id":"drop|break|balance|reset_macros"}
             Pads batterie : 0=Kick, 1=Snare/Clap, 2=HiHat fermé, 3=HiHat ouvert, 4=Perc/Tom.
-            Contexte actuel : BPM=${ctx.bpm}, Swing=${ctx.swingPercent}%, Kit=${ctx.kitId}, Root=${ctx.rootNote}, Gamme=${ctx.scaleId}, Basse=${ctx.bassPresetId}, Synthé=${ctx.synthPresetId}, Longueur=${ctx.patternLengthSteps} pas.
+            $libBlock
+            Contexte actuel : BPM=${ctx.bpm}, Swing=${ctx.swingPercent}%, Kit=${ctx.kitId}, Root=${ctx.rootNote}, Gamme=${ctx.scaleId}, Basse=${ctx.bassPresetId}, Synthé=${ctx.synthPresetId}, Longueur=${ctx.patternLengthSteps} pas, Mode=${ctx.controlMode.id}.
         """.trimIndent()
     }
 }

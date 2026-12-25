@@ -233,6 +233,8 @@ object LanAiEngine {
             sourceLabel = "LAN ${config.protocol.label} ($model)",
             usedFallback = false,
             fallbackReason = null,
+            scriptText = parsed.scriptText,
+            suggestions = parsed.suggestions,
         )
     }
 

@@ -52,8 +52,9 @@ object SmartFloatingAdvisor {
         hasMutedBuses: Boolean,
         hasActivePerfFx: Boolean,
         hasPendingAiPlan: Boolean,
+        controlMode: AiControlMode = AiControlMode.ASSISTED,
     ): SmartRecommendation {
-        // Priorité 1 : santé audio critique (saturation, coupures ou surcharge DSP)
+        // Priorité 1 : santé audio critique (saturation, coupures ou surcharge DSP) — actif même en Manuel
         if (isClipping || underrunCount >= 3 || cpuLoadPercent >= 90) {
             val detail = when {
                 isClipping -> "Saturation master détectée"
@@ -113,7 +114,38 @@ object SmartFloatingAdvisor {
             )
         }
 
-        val recBadge = if (isRecording) "REC" else null
+        // Mode Manuel : n'impose aucune relance IA, garde des raccourcis studio purement manuels
+        if (controlMode == AiControlMode.MANUAL) {
+            return when (destination) {
+                StudioDestination.MIXER_FX -> SmartRecommendation(
+                    id = "manual_automix",
+                    label = "Auto-Mix 4 bus",
+                    subtitle = "Mode Manuel · équilibrage direct",
+                    actionType = SmartActionType.AUTO_MIX,
+                    badgeText = if (isRecording) "REC" else null,
+                )
+                StudioDestination.LIVE -> SmartRecommendation(
+                    id = "manual_scene",
+                    label = "Capturer scène",
+                    subtitle = "Mode Manuel · sauvegarde slot libre",
+                    actionType = SmartActionType.CAPTURE_SCENE,
+                    badgeText = if (isRecording) "REC" else null,
+                )
+                else -> SmartRecommendation(
+                    id = "manual_humanize",
+                    label = "Humaniser groove",
+                    subtitle = "Mode Manuel · contrôle 100% direct",
+                    actionType = SmartActionType.HUMANIZE,
+                    badgeText = if (isRecording) "REC" else null,
+                )
+            }
+        }
+
+        val recBadge = when {
+            isRecording -> "REC"
+            controlMode == AiControlMode.AUTOMATIC -> "AUTO"
+            else -> null
+        }
 
         // Priorité 4 : recommandation contextuelle par écran
         return when (destination) {

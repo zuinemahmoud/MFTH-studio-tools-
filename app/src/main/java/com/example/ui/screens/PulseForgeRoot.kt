@@ -547,6 +547,17 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onToggleAutoApplyQuickActions = viewModel::setAiAutoApplyQuickActions,
                                 onTriggerQuickAction = viewModel::triggerQuickAiAction,
                                 onOfflineRescue = { viewModel.generateOfflineRescuePlan() },
+                                controlMode = ui.aiControlMode,
+                                onSelectControlMode = viewModel::setAiControlMode,
+                                onRequestPropositions = viewModel::requestAiPropositions,
+                                librarySampleCount = ui.librarySamples.size,
+                                discoveredCloudModels = ui.discoveredCloudModels,
+                                isDiscoveringCloudModels = ui.isDiscoveringCloudModels,
+                                cloudDiscoveryInfo = ui.cloudDiscoveryInfo,
+                                cloudDiscoveryError = ui.cloudDiscoveryError,
+                                freeCloudModelsOnly = ui.freeCloudModelsOnly,
+                                onToggleFreeCloudModelsOnly = viewModel::setFreeCloudModelsOnly,
+                                onDiscoverCloudModels = viewModel::discoverCloudModels,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.PATTERNS -> PatternsScreen(
@@ -647,6 +658,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                     hasMutedBuses,
                                     ui.activePerformanceFxId,
                                     ui.pendingAiPlan,
+                                    ui.aiControlMode,
                                 ) {
                                     SmartFloatingAdvisor.advise(
                                         destination = ui.destination,
@@ -659,6 +671,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                         hasMutedBuses = hasMutedBuses,
                                         hasActivePerfFx = ui.activePerformanceFxId != null,
                                         hasPendingAiPlan = ui.pendingAiPlan != null && ui.pendingAiPlan?.errorMessage == null,
+                                        controlMode = ui.aiControlMode,
                                     )
                                 }
                                 StudioSpeedDialOverlay(
@@ -771,11 +784,13 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
     if (ui.showAiQuickSheet) {
         AiQuickSheet(
             config = viewModel.currentAiConfig(),
+            controlMode = ui.aiControlMode,
             isBusy = ui.isAiBusy,
             autoApply = ui.aiAutoApplyQuickActions,
             canUndo = ui.canUndo,
             streamingPreview = geminiStreamingPreview.ifBlank { localRuntimeState.streamingPreview },
             pendingPlan = ui.pendingAiPlan,
+            onSelectControlMode = viewModel::setAiControlMode,
             onToggleAutoApply = viewModel::setAiAutoApplyQuickActions,
             onSendPrompt = { p ->
                 viewModel.sendAiPrompt(
@@ -784,6 +799,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                     enrichWithContext = true,
                 )
             },
+            onRequestPropositions = viewModel::requestAiPropositions,
             onTriggerQuickAction = { action -> viewModel.triggerQuickAiAction(action) },
             onCancelGeneration = viewModel::cancelAiGeneration,
             onApplyPendingPlan = viewModel::applyPendingAiPlan,

@@ -112,8 +112,8 @@ class CloudAiEngine(
             )
         }
 
-        val endpoint = config.endpointUrl.trim()
-        val urlCheck = SampleDownloader.validateHttpsUrl(endpoint)
+        val rawEndpoint = config.endpointUrl.trim()
+        val urlCheck = SampleDownloader.validateHttpsUrl(rawEndpoint)
         if (urlCheck.isFailure) {
             return@withContext fallbackOrError(
                 prompt,
@@ -122,6 +122,7 @@ class CloudAiEngine(
                 urlCheck.exceptionOrNull()?.message ?: "URL HTTPS de l'endpoint invalide.",
             )
         }
+        val endpoint = CloudModelDiscovery.normalizeChatEndpoint(rawEndpoint, config.provider, config.modelId)
 
         if (config.modelId.isBlank()) {
             return@withContext fallbackOrError(
@@ -169,26 +170,26 @@ class CloudAiEngine(
             )
         }
 
-        AiPlanResult(
+        return@withContext AiPlanResult(
             summary = parsed.summary,
             actions = parsed.actions,
             rejectedCount = parsed.rejectedCount,
             sourceLabel = "${config.provider.label} (${config.modelId.trim()})",
             usedFallback = false,
             fallbackReason = null,
+            scriptText = parsed.scriptText,
+            suggestions = parsed.suggestions,
         )
     }
 
-    private fun fallbackOrError(
+    private suspend fun fallbackOrError(
         prompt: String,
         context: StudioAiContext,
         config: AiProviderConfig,
         reason: String,
     ): AiPlanResult {
-        return if (config.autoFallback) {
-            OfflineMusicalFallback.generatePlan(prompt, context, reason = reason)
-        } else {
-            AiPlanResult(
+        if (!config.autoFallback) {
+            return AiPlanResult(
                 summary = "Échec cloud (fallback désactivé) : $reason",
                 actions = emptyList(),
                 sourceLabel = config.provider.label,
@@ -196,6 +197,29 @@ class CloudAiEngine(
                 fallbackReason = reason,
             )
         }
+        // Chaîne de fallback intelligente : si un modèle local LiteRT-LM est chargé, tente d'abord l'appareil
+        val rt = localRuntime
+        val rtState = rt?.runtimeState?.value
+        if (config.provider != AiProviderType.LOCAL_RUNTIME && rt != null && rtState != null && rtState.isReady) {
+            val sysPrompt = AiPromptBuilder.buildMicroCompactPrompt(context, config.microScoreMode)
+            val optPrompt = MicroLlmComposer.optimizeUserPromptForModel(prompt, rtState.loadedModelName, config.microScoreMode)
+            val raw = rt.generateRawJson(sysPrompt, optPrompt).getOrNull()
+            val parsed = raw?.let { AiActionValidator.parseAndValidateJson(it).getOrNull() }
+            if (parsed != null && parsed.actions.isNotEmpty()) {
+                val localPlan = AiPlanResult(
+                    summary = parsed.summary,
+                    actions = parsed.actions,
+                    rejectedCount = parsed.rejectedCount,
+                    sourceLabel = "Fallback LiteRT-LM · ${rtState.loadedModelName ?: "local"}",
+                    usedFallback = true,
+                    fallbackReason = reason,
+                    scriptText = parsed.scriptText,
+                    suggestions = parsed.suggestions,
+                )
+                return MicroLlmComposer.enrichIfPartial(prompt, context, localPlan)
+            }
+        }
+        return OfflineMusicalFallback.generatePlan(prompt, context, reason = reason)
     }
 
     private fun callOpenAiCompat(

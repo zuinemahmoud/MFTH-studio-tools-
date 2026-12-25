@@ -34,6 +34,7 @@ data class StudioSettings(
     val localModelHash: String = "",
     val localBackendId: String = "auto",
     val activeLocalModelId: String = "",
+    val aiControlModeId: String = "assisted",
 )
 
 class SettingsStore(private val context: Context) {
@@ -59,6 +60,7 @@ class SettingsStore(private val context: Context) {
         val LOCAL_MODEL_HASH = stringPreferencesKey("local_model_hash")
         val LOCAL_BACKEND_ID = stringPreferencesKey("local_backend_id")
         val ACTIVE_LOCAL_MODEL_ID = stringPreferencesKey("active_local_model_id")
+        val AI_CONTROL_MODE_ID = stringPreferencesKey("ai_control_mode_id")
     }
 
     val settings: Flow<StudioSettings> = context.pulseForgeDataStore.data.map { prefs ->
@@ -84,6 +86,7 @@ class SettingsStore(private val context: Context) {
             localModelHash = prefs[Keys.LOCAL_MODEL_HASH] ?: "",
             localBackendId = prefs[Keys.LOCAL_BACKEND_ID] ?: "auto",
             activeLocalModelId = prefs[Keys.ACTIVE_LOCAL_MODEL_ID] ?: "",
+            aiControlModeId = prefs[Keys.AI_CONTROL_MODE_ID] ?: "assisted",
         )
     }
 
@@ -150,5 +153,9 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setActiveLocalModelId(modelId: String) {
         context.pulseForgeDataStore.edit { it[Keys.ACTIVE_LOCAL_MODEL_ID] = modelId }
+    }
+
+    suspend fun setAiControlMode(modeId: String) {
+        context.pulseForgeDataStore.edit { it[Keys.AI_CONTROL_MODE_ID] = modeId }
     }
 }

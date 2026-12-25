@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.PulseForgeApp
 import com.example.ai.AiActionValidator
+import com.example.ai.AiControlMode
 import com.example.ai.AiEngine
 import com.example.ai.AiHistoryItem
 import com.example.ai.AiPlanResult
@@ -15,8 +16,10 @@ import com.example.ai.AiQuickAction
 import com.example.ai.AiQuickActionsCatalog
 import com.example.ai.ApiKeyVault
 import com.example.ai.CatalogModelFile
+import com.example.ai.CloudModelDiscovery
 import com.example.ai.DeviceAiCapability
 import com.example.ai.DeviceCapabilityInspector
+import com.example.ai.DiscoveredCloudModel
 import com.example.ai.HfRepoSummary
 import com.example.ai.InstantLiveMacro
 import com.example.ai.InstalledLocalModel
@@ -191,6 +194,12 @@ data class StudioUiState(
     val floatingPlayerVisible: Boolean = true,
     val floatingPlayerExpanded: Boolean = false,
     val speedDialOpen: Boolean = false,
+    val aiControlMode: AiControlMode = AiControlMode.ASSISTED,
+    val discoveredCloudModels: List<DiscoveredCloudModel> = emptyList(),
+    val isDiscoveringCloudModels: Boolean = false,
+    val cloudDiscoveryInfo: String? = null,
+    val cloudDiscoveryError: String? = null,
+    val freeCloudModelsOnly: Boolean = true,
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -259,7 +268,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         runCatching { apiKeyVault.maskedPreview(provider.id) }.getOrNull()
                     } else null
                     val hfMask = runCatching { apiKeyVault.maskedPreview(HF_TOKEN_KEY) }.getOrNull()
-                    _uiState.update { it.copy(settings = s, aiMaskedKey = mask, hfTokenMasked = hfMask) }
+                    val mode = AiControlMode.fromId(s.aiControlModeId)
+                    _uiState.update {
+                        it.copy(
+                            settings = s,
+                            aiMaskedKey = mask,
+                            hfTokenMasked = hfMask,
+                            aiControlMode = mode,
+                            aiAutoApplyQuickActions = mode == AiControlMode.AUTOMATIC,
+                        )
+                    }
                 }
         }
         viewModelScope.launch {
@@ -1474,11 +1492,69 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 modelId = s.lanModelId,
             ),
             microScoreMode = _uiState.value.microScoreMode,
+            controlMode = _uiState.value.aiControlMode,
         )
     }
 
     fun setMicroScoreMode(mode: MicroScoreMode) {
         _uiState.update { it.copy(microScoreMode = mode) }
+    }
+
+    fun setAiControlMode(mode: AiControlMode) {
+        viewModelScope.launch {
+            settingsStore.setAiControlMode(mode.id)
+        }
+        _uiState.update {
+            it.copy(
+                aiControlMode = mode,
+                aiAutoApplyQuickActions = mode == AiControlMode.AUTOMATIC,
+            )
+        }
+        _messages.tryEmit("Mode ${mode.label} : ${mode.description}")
+    }
+
+    fun setFreeCloudModelsOnly(freeOnly: Boolean) {
+        _uiState.update { it.copy(freeCloudModelsOnly = freeOnly) }
+    }
+
+    fun discoverCloudModels(
+        provider: AiProviderType,
+        endpointUrl: String,
+        draftApiKey: String,
+    ) {
+        if (_uiState.value.isDiscoveringCloudModels) return
+        val effectiveKey = draftApiKey.trim().ifBlank {
+            runCatching { apiKeyVault.loadKey(provider.id) }.getOrNull().orEmpty()
+        }
+        _uiState.update {
+            it.copy(
+                isDiscoveringCloudModels = true,
+                cloudDiscoveryError = null,
+                cloudDiscoveryInfo = null,
+            )
+        }
+        viewModelScope.launch {
+            val res = CloudModelDiscovery.discoverModels(
+                rawEndpoint = endpointUrl,
+                provider = provider,
+                apiKey = effectiveKey.ifBlank { null },
+            )
+            val freeCount = res.models.count { it.isFree }
+            val info = if (res.models.isNotEmpty()) {
+                "$freeCount gratuit(s) / ${res.models.size} modèle(s) trouvé(s) (${res.latencyMs} ms)"
+            } else null
+            _uiState.update {
+                it.copy(
+                    isDiscoveringCloudModels = false,
+                    discoveredCloudModels = res.models,
+                    cloudDiscoveryInfo = info,
+                    cloudDiscoveryError = res.errorMessage,
+                )
+            }
+            if (res.errorMessage == null && res.models.isNotEmpty()) {
+                _messages.tryEmit("Découverte API : ${res.models.size} modèle(s) dont $freeCount gratuit(s).")
+            }
+        }
     }
 
     fun refreshDeviceAiCapability() {
@@ -1774,7 +1850,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
-        val proj = _uiState.value.project
+        val stSnapshot = _uiState.value
+        val proj = stSnapshot.project
+        val libSummary = stSnapshot.librarySamples.take(16).map { "${it.id}|${it.name}|${it.category.id}" }
         val ctx = StudioAiContext(
             bpm = proj.bpm,
             swingPercent = proj.swingPercent,
@@ -1784,6 +1862,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             bassPresetId = proj.bassParams.presetId,
             synthPresetId = proj.synthParams.presetId,
             patternLengthSteps = proj.activePattern?.safeLength ?: 16,
+            librarySamplesSummary = libSummary,
+            controlMode = stSnapshot.aiControlMode,
         )
         val effectivePrompt = if (enrichWithContext) {
             AiQuickActionsCatalog.buildContextualPrompt(clean, ctx)
@@ -1792,6 +1872,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         val baseCfg = currentAiConfig()
         val cfg = if (overrideMode != null) baseCfg.copy(microScoreMode = overrideMode) else baseCfg
+        val shouldAutoApply = autoApplyWhenReady || stSnapshot.aiControlMode == AiControlMode.AUTOMATIC
         aiGenerationJob?.cancel()
         _uiState.update { it.copy(isAiBusy = true, pendingAiPlan = null) }
         aiGenerationJob = viewModelScope.launch {
@@ -1804,7 +1885,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         pendingAiPrompt = clean,
                     )
                 }
-                if (autoApplyWhenReady && result.errorMessage == null && result.actions.isNotEmpty()) {
+                if (shouldAutoApply && result.errorMessage == null && result.actions.isNotEmpty()) {
                     applyPendingAiPlan()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1830,12 +1911,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
+     * Analyse le morceau en cours et demande à l'IA des idées concrètes, améliorations et propositions de suite.
+     */
+    fun requestAiPropositions() {
+        val proj = _uiState.value.project
+        val hasMuted = proj.mixerChannels.any { it.muted }
+        val libCount = _uiState.value.librarySamples.size
+        val prompt = buildString {
+            append("Analyse ce morceau (${proj.bpm} BPM, kit ${proj.kitType.id}, gamme ${proj.bassParams.scale.label}, ")
+            append("$libCount samples en bibliothèque")
+            if (hasMuted) append(", bus mutés actifs")
+            append(") et propose des améliorations créatives, un script d'arrangement, un profil mastering et 3 propositions de suite.")
+        }
+        sendAiPrompt(prompt = prompt, autoApplyWhenReady = false, enrichWithContext = true)
+    }
+
+    /**
      * Génère immédiatement un plan musical 100% local (hors-ligne) à partir du dernier prompt
      * ou d'une intention par défaut — utile comme secours instantané sans réseau.
      */
     fun generateOfflineRescuePlan(promptOverride: String? = null) {
         val raw = promptOverride ?: _uiState.value.pendingAiPrompt.ifBlank { "Compose un groove équilibré et entraînant" }
-        val proj = _uiState.value.project
+        val stSnapshot = _uiState.value
+        val proj = stSnapshot.project
         val ctx = StudioAiContext(
             bpm = proj.bpm,
             swingPercent = proj.swingPercent,
@@ -1845,6 +1943,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             bassPresetId = proj.bassParams.presetId,
             synthPresetId = proj.synthParams.presetId,
             patternLengthSteps = proj.activePattern?.safeLength ?: 16,
+            librarySamplesSummary = stSnapshot.librarySamples.take(16).map { "${it.id}|${it.name}|${it.category.id}" },
+            controlMode = stSnapshot.aiControlMode,
         )
         val offlinePlan = com.example.ai.OfflineMusicalFallback.generatePlan(
             prompt = raw,
@@ -1857,6 +1957,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 pendingAiPlan = offlinePlan,
                 pendingAiPrompt = raw,
             )
+        }
+        if (stSnapshot.aiControlMode == AiControlMode.AUTOMATIC && offlinePlan.actions.isNotEmpty()) {
+            applyPendingAiPlan()
         }
     }
 
@@ -1980,12 +2083,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val promptLabel = state.pendingAiPrompt
         val hadKitChange = plan.actions.any { it is com.example.ai.AiAction.SetKit }
         val newKit = plan.actions.filterIsInstance<com.example.ai.AiAction.SetKit>().lastOrNull()?.kit
+        val libraryAssignments = plan.actions.filterIsInstance<com.example.ai.AiAction.AssignLibrarySample>()
 
         commitProjectChange("IA : ${promptLabel.take(28)}") { proj ->
             AiActionValidator.applyActions(proj, plan.actions)
         }
         if (hadKitChange && newKit != null) {
             audioEngine.loadKit(newKit)
+        }
+        if (libraryAssignments.isNotEmpty()) {
+            val samplesSnapshot = state.librarySamples
+            viewModelScope.launch(Dispatchers.IO) {
+                libraryAssignments.forEach { assign ->
+                    val item = samplesSnapshot.firstOrNull {
+                        it.id == assign.sampleId || it.name.equals(assign.sampleName, ignoreCase = true)
+                    }
+                    if (item != null) {
+                        runCatching {
+                            val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                            audioEngine.setCustomPadSample(assign.padIndex, pcm)
+                        }
+                    }
+                }
+            }
         }
         val item = AiHistoryItem(
             id = UUID.randomUUID().toString(),

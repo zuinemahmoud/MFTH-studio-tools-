@@ -2,6 +2,9 @@ name: Build PulseForge APK
 
 on:
   push:
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
@@ -30,19 +33,36 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Accept Android SDK licenses and ensure SDK packages
+      - name: Accept Android SDK licenses and install SDK 37
         shell: bash
         run: |
-          set +e
-          set +o pipefail
-          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_DIR" ]; then
+            echo "Error: ANDROID_SDK_ROOT / ANDROID_HOME is not set."
+            exit 1
+          fi
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            echo "Error: sdkmanager not found on PATH."
+            exit 1
+          fi
+
           mkdir -p "$SDK_DIR/licenses"
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n8933bad161af4178b1185d1a37fbf41ea5269c55\n" > "$SDK_DIR/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" \
-            || sdkmanager "platform-tools" "build-tools;37.0.0" "platforms;android-37" \
-            || true
+
+          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | sdkmanager --licenses > /dev/null
+
+          SDK_LIST="$(sdkmanager --list)"
+          case "$SDK_LIST" in
+            *"platforms;android-37.0"*) PLATFORM_PKG="platforms;android-37.0" ;;
+            *"platforms;android-37"*)   PLATFORM_PKG="platforms;android-37" ;;
+            *)
+              echo "Error: neither platforms;android-37.0 nor platforms;android-37 is available in sdkmanager."
+              exit 1
+              ;;
+          esac
+
+          printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n' | sdkmanager "platform-tools" "build-tools;37.0.0" "$PLATFORM_PKG"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -67,13 +87,17 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          if [ ! -s debug.keystore ]; then
+            echo "Error: debug.keystore is missing or empty."
+            exit 1
+          fi
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
 
       - name: Ensure gradlew executable & fallback env
         shell: bash
         run: |
           if [ -f gradlew ]; then
-            sed -i 's/\r$//' gradlew || true
+            sed -i 's/\r$//' gradlew
             chmod +x gradlew
           fi
           if [ ! -f .env ] && [ -f .env.example ]; then
@@ -87,6 +111,8 @@ jobs:
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             GRADLE_CMD="./gradlew"
           fi
+          echo "Using Gradle command: $GRADLE_CMD"
+          "$GRADLE_CMD" --version
           "$GRADLE_CMD" :app:testDebugUnitTest :app:assembleDebug \
             --no-daemon \
             --max-workers=2 \
@@ -98,15 +124,22 @@ jobs:
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -s "$APK_PATH" ]; then
-            echo "APK missing or empty at $APK_PATH"
+            echo "Error: APK missing or empty at $APK_PATH"
+            exit 1
+          fi
+          APK_BYTES=$(wc -c < "$APK_PATH")
+          if [ "$APK_BYTES" -le 0 ]; then
+            echo "Error: APK size is 0 bytes"
             exit 1
           fi
           APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
           APK_SHA=$(sha256sum "$APK_PATH" | cut -d' ' -f1)
+          echo "Verified APK: $APK_PATH ($APK_SIZE, $APK_BYTES bytes)"
+          echo "SHA-256: $APK_SHA"
           {
             echo "### PulseForge Debug APK prêt"
             echo "- **Fichier** : \`$APK_PATH\`"
-            echo "- **Taille** : $APK_SIZE"
+            echo "- **Taille** : $APK_SIZE ($APK_BYTES octets)"
             echo "- **SHA-256** : \`$APK_SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -117,3 +150,12 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload unit test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PulseForge-unit-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14

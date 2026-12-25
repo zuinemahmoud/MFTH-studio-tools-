@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiActionCategory
+import com.example.ai.AiControlMode
 import com.example.ai.AiPlanResult
 import com.example.ai.AiProviderConfig
 import com.example.ai.AiQuickAction
@@ -65,22 +67,25 @@ import com.example.ui.theme.PulseForgeTheme
 
 /**
  * Feuille modale flottante « Assistant IA rapide » accessible depuis n'importe quel écran :
- * - Prompt libre avec contexte de session injecté automatiquement
+ * - Sélecteur des 3 modes (Manuel / Assisté / Automatique)
+ * - Prompt libre & « Idées IA » basées sur le contexte + bibliothèque
  * - Actions IA par défaut filtrables par catégorie (1 clic)
- * - Mode « Appliquer auto » optionnel
- * - Prévisualisation streaming en direct + validation ou annulation
+ * - Aperçu du script musical, propositions de suite cliquables et validation / annulation
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiQuickSheet(
     config: AiProviderConfig,
+    controlMode: AiControlMode,
     isBusy: Boolean,
     autoApply: Boolean,
     canUndo: Boolean,
     streamingPreview: String,
     pendingPlan: AiPlanResult?,
+    onSelectControlMode: (AiControlMode) -> Unit,
     onToggleAutoApply: (Boolean) -> Unit,
     onSendPrompt: (String) -> Unit,
+    onRequestPropositions: () -> Unit,
     onTriggerQuickAction: (AiQuickAction) -> Unit,
     onCancelGeneration: () -> Unit,
     onApplyPendingPlan: () -> Unit,
@@ -137,7 +142,7 @@ fun AiQuickSheet(
                             color = tokens.textPrimary,
                         )
                         Text(
-                            text = config.provider.label,
+                            text = "${config.provider.label} · ${controlMode.label}",
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.accentPrimary,
                             maxLines = 1,
@@ -161,11 +166,28 @@ fun AiQuickSheet(
                 }
             }
 
-            // Saisie libre + Envoyer / Arrêter / Annuler
+            // Sélecteur Manuel / Assisté / Automatique
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                AiControlMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = controlMode == mode,
+                        onClick = { onSelectControlMode(mode) },
+                        label = { Text(mode.label) },
+                        modifier = Modifier.testTag("ai_quick_mode_${mode.id}"),
+                    )
+                }
+            }
+
+            // Saisie libre + Envoyer / Idées / Arrêter / Annuler
             OutlinedTextField(
                 value = promptText,
                 onValueChange = { promptText = it },
-                placeholder = { Text("Ex. « Ajoute une basse acid et un break »") },
+                placeholder = { Text("Ex. « Morceau Trap sombre 1 min avec mastering club »") },
                 minLines = 1,
                 maxLines = 3,
                 modifier = Modifier
@@ -196,6 +218,13 @@ fun AiQuickSheet(
                     Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Générer")
+                }
+                OutlinedButton(
+                    onClick = onRequestPropositions,
+                    enabled = !isBusy,
+                    modifier = Modifier.height(48.dp).testTag("ai_quick_ideas_button"),
+                ) {
+                    Icon(Icons.Filled.Lightbulb, contentDescription = "Propositions IA", tint = tokens.accentWarning)
                 }
                 if (isBusy) {
                     OutlinedButton(
@@ -231,7 +260,7 @@ fun AiQuickSheet(
                         color = tokens.textPrimary,
                     )
                     Text(
-                        text = "Applique les actions IA dès réception (Annuler toujours disponible)",
+                        text = "Actif en mode Automatique (Annuler toujours disponible)",
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.textMuted,
                     )
@@ -270,7 +299,7 @@ fun AiQuickSheet(
                 }
             }
 
-            // Plan IA en attente ou erreur transparente
+            // Plan IA en attente ou erreur transparente + script + propositions
             if (pendingPlan != null) {
                 val hasError = pendingPlan.errorMessage != null
                 val borderColor = if (hasError) tokens.accentDanger else tokens.accentSuccess
@@ -302,12 +331,42 @@ fun AiQuickSheet(
                                 color = tokens.textPrimary,
                             )
                         }
+                        if (!hasError && pendingPlan.scriptText.isNotBlank()) {
+                            Surface(
+                                color = tokens.surface,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().border(1.dp, tokens.border, RoundedCornerShape(8.dp)),
+                            ) {
+                                Text(
+                                    text = pendingPlan.scriptText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = tokens.textSecondary,
+                                    modifier = Modifier.padding(8.dp),
+                                )
+                            }
+                        }
                         if (!hasError && pendingPlan.actions.isNotEmpty()) {
                             Text(
                                 text = "${pendingPlan.actions.size} action(s) · ${pendingPlan.sourceLabel}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.textMuted,
                             )
+                        }
+                        if (!hasError && pendingPlan.suggestions.isNotEmpty()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                            ) {
+                                pendingPlan.suggestions.forEach { sug ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onSendPrompt(sug.prompt) },
+                                        label = { Text(sug.label, maxLines = 1) },
+                                    )
+                                }
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (hasError) {

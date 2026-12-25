@@ -24,8 +24,10 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiAction
 import com.example.ai.AiActionCategory
+import com.example.ai.AiControlMode
 import com.example.ai.AiHistoryItem
 import com.example.ai.AiPlanResult
 import com.example.ai.AiProviderConfig
@@ -63,12 +66,14 @@ import com.example.ai.AiQuickAction
 import com.example.ai.AiQuickActionsCatalog
 import com.example.ai.CatalogModelFile
 import com.example.ai.DeviceAiCapability
+import com.example.ai.DiscoveredCloudModel
 import com.example.ai.HfRepoSummary
 import com.example.ai.InstalledLocalModel
 import com.example.ai.LanProbeResult
 import com.example.ai.LocalBackendChoice
 import com.example.ai.LocalRuntimeState
 import com.example.ai.LocalServerProtocol
+import com.example.ai.MasteringProfile
 import com.example.ai.MicroScoreMode
 import com.example.ai.ModelSizeTier
 import com.example.ai.ModelTransferProgress
@@ -141,6 +146,17 @@ fun AiScreen(
     onToggleAutoApplyQuickActions: (Boolean) -> Unit = {},
     onTriggerQuickAction: (AiQuickAction) -> Unit = {},
     onOfflineRescue: () -> Unit = {},
+    controlMode: AiControlMode = AiControlMode.ASSISTED,
+    onSelectControlMode: (AiControlMode) -> Unit = {},
+    onRequestPropositions: () -> Unit = {},
+    librarySampleCount: Int = 0,
+    discoveredCloudModels: List<DiscoveredCloudModel> = emptyList(),
+    isDiscoveringCloudModels: Boolean = false,
+    cloudDiscoveryInfo: String? = null,
+    cloudDiscoveryError: String? = null,
+    freeCloudModelsOnly: Boolean = true,
+    onToggleFreeCloudModelsOnly: (Boolean) -> Unit = {},
+    onDiscoverCloudModels: (AiProviderType, String, String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -152,6 +168,14 @@ fun AiScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedTier by remember { mutableStateOf(ModelSizeTier.ALL) }
     var selectedQuickCategory by remember { mutableStateOf(AiActionCategory.ALL) }
+
+    // Compositeur structuré façon Suno
+    var showSunoBuilder by remember { mutableStateOf(true) }
+    var selectedStyle by remember { mutableStateOf("Trap") }
+    var selectedMood by remember { mutableStateOf("Sombre") }
+    var selectedMastering by remember { mutableStateOf(MasteringProfile.PUNCHY_CLUB) }
+    var selectedDurationSec by remember { mutableIntStateOf(60) }
+    var useLibrarySounds by remember { mutableStateOf(true) }
 
     LaunchedEffect(activeTab) {
         if (activeTab == 1) onAutoRefreshCatalog()
@@ -244,6 +268,148 @@ fun AiScreen(
                                 }
                                 OutlinedButton(onClick = { activeTab = if (config.provider == AiProviderType.LOCAL_RUNTIME) 1 else 2 }) {
                                     Text("Changer")
+                                }
+                            }
+                        }
+                    }
+
+                    // Sélecteur des 3 modes de pilotage (Manuel / Assisté / Automatique)
+                    item(key = "control_mode_card") {
+                        Surface(
+                            color = tokens.surface,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, tokens.borderBright, RoundedCornerShape(14.dp)),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Mode de pilotage Studio",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary,
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                ) {
+                                    AiControlMode.entries.forEach { mode ->
+                                        FilterChip(
+                                            selected = controlMode == mode,
+                                            onClick = { onSelectControlMode(mode) },
+                                            label = { Text(mode.label) },
+                                            modifier = Modifier.testTag("ai_control_mode_${mode.id}"),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = controlMode.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.accentSecondary,
+                                )
+                            }
+                        }
+                    }
+
+                    // Studio Compositeur façon Suno (Scores, Métriques, Bibliothèque, Mastering & Durée)
+                    item(key = "suno_builder_card") {
+                        val sunoStyles = listOf("Trap", "Deep House", "Techno", "Maroc Hijaz", "Lo-Fi Chill", "Afrobeat", "Synthwave", "DnB")
+                        val sunoMoods = listOf("Sombre", "Épique", "Hypnotique", "Lumineux", "Club")
+                        val sunoDurations = listOf(0 to "Boucle", 30 to "30s", 60 to "1 min", 120 to "2 min", 180 to "3 min")
+                        Surface(
+                            color = tokens.surfaceElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, tokens.accentSecondary.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .testTag("ai_suno_composer_card"),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(Icons.Filled.Tune, contentDescription = null, tint = tokens.accentSecondary, modifier = Modifier.size(18.dp))
+                                        Text("Compositeur par Scripts & Scores", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    }
+                                    FilterChip(
+                                        selected = showSunoBuilder,
+                                        onClick = { showSunoBuilder = !showSunoBuilder },
+                                        label = { Text(if (showSunoBuilder) "Réduire" else "Ouvrir") },
+                                    )
+                                }
+                                if (showSunoBuilder) {
+                                    Text(
+                                        "Définissez style, ambiance, durée, sons ($librarySampleCount en bibliothèque) et mastering — l'IA produit un script complet exécutable.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textMuted,
+                                    )
+                                    Text("Style", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        sunoStyles.forEach { st ->
+                                            FilterChip(selected = selectedStyle == st, onClick = { selectedStyle = st }, label = { Text(st) })
+                                        }
+                                    }
+                                    Text("Ambiance", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        sunoMoods.forEach { md ->
+                                            FilterChip(selected = selectedMood == md, onClick = { selectedMood = md }, label = { Text(md) })
+                                        }
+                                    }
+                                    Text("Mastering & Mixage", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        MasteringProfile.entries.forEach { mp ->
+                                            FilterChip(selected = selectedMastering == mp, onClick = { selectedMastering = mp }, label = { Text(mp.label) })
+                                        }
+                                    }
+                                    Text("Durée cible & Source des sons", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        sunoDurations.forEach { (sec, lbl) ->
+                                            FilterChip(selected = selectedDurationSec == sec, onClick = { selectedDurationSec = sec }, label = { Text(lbl) })
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        FilterChip(
+                                            selected = useLibrarySounds,
+                                            onClick = { useLibrarySounds = true },
+                                            label = { Text("Bibliothèque ($librarySampleCount) + Kits") },
+                                        )
+                                        FilterChip(
+                                            selected = !useLibrarySounds,
+                                            onClick = { useLibrarySounds = false },
+                                            label = { Text("Sons génériques seuls") },
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Button(
+                                            onClick = {
+                                                val durText = if (selectedDurationSec > 0) " d'une durée de ${selectedDurationSec} secondes" else ""
+                                                val libText = if (useLibrarySounds) "en utilisant ma bibliothèque de samples si adaptée et les kits générateurs" else "uniquement avec les sons génériques intégrés"
+                                                val extraNote = promptText.trim().takeIf { it.isNotEmpty() }?.let { " Détails : $it." }.orEmpty()
+                                                val composed = "Compose un morceau complet style $selectedStyle, ambiance $selectedMood$durText, " +
+                                                    "avec profil mastering ${selectedMastering.id} (${selectedMastering.label}), $libText.$extraNote " +
+                                                    "Fournis un script d'arrangement lisible et 3 propositions pour continuer."
+                                                promptText = ""
+                                                sendPromptNow(composed)
+                                            },
+                                            enabled = !isBusy,
+                                            colors = ButtonDefaults.buttonColors(containerColor = tokens.accentSecondary),
+                                            modifier = Modifier.weight(1f).testTag("ai_suno_compose_button"),
+                                        ) {
+                                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Composer le morceau")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onRequestPropositions,
+                                            enabled = !isBusy,
+                                            modifier = Modifier.testTag("ai_propositions_button"),
+                                        ) {
+                                            Icon(Icons.Filled.Lightbulb, contentDescription = "Idées & Propositions", tint = tokens.accentWarning)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -436,7 +602,7 @@ fun AiScreen(
                         }
                     }
 
-                    // Aperçu visuel de la partition proposée avant d'appliquer
+                    // Aperçu visuel de la partition, script et propositions avant d'appliquer
                     if (pendingPlan != null) {
                         item(key = "pending_plan") {
                             PendingPlanCard(
@@ -444,6 +610,7 @@ fun AiScreen(
                                 onApply = onApplyPendingPlan,
                                 onDismiss = onDismissPendingPlan,
                                 onOfflineRescue = onOfflineRescue,
+                                onRunSuggestion = { sugPrompt -> sendPromptNow(sugPrompt) },
                             )
                         }
                     }
@@ -524,8 +691,15 @@ fun AiScreen(
                     config = config,
                     maskedKey = maskedKey,
                     hfTokenMasked = hfTokenMasked,
+                    discoveredCloudModels = discoveredCloudModels,
+                    isDiscoveringCloudModels = isDiscoveringCloudModels,
+                    cloudDiscoveryInfo = cloudDiscoveryInfo,
+                    cloudDiscoveryError = cloudDiscoveryError,
+                    freeCloudModelsOnly = freeCloudModelsOnly,
                     lanProbeResult = lanProbeResult,
                     isProbingLan = isProbingLan,
+                    onToggleFreeCloudModelsOnly = onToggleFreeCloudModelsOnly,
+                    onDiscoverCloudModels = onDiscoverCloudModels,
                     onSaveConfig = onSaveConfig,
                     onSaveApiKey = onSaveApiKey,
                     onDeleteApiKey = onDeleteApiKey,
@@ -547,6 +721,7 @@ private fun PendingPlanCard(
     onApply: () -> Unit,
     onDismiss: () -> Unit,
     onOfflineRescue: () -> Unit,
+    onRunSuggestion: (String) -> Unit,
 ) {
     val tokens = PulseForgeTheme.tokens
     val drumSteps = remember(plan) {
@@ -605,6 +780,24 @@ private fun PendingPlanCard(
             }
             Text(plan.summary, style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
 
+            if (!hasError && plan.scriptText.isNotBlank()) {
+                Surface(
+                    color = tokens.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, tokens.borderBright, RoundedCornerShape(10.dp))
+                        .testTag("ai_plan_script_box"),
+                ) {
+                    Text(
+                        text = plan.scriptText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = tokens.textSecondary,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+
             // Mini-aperçu de partition 16 pas (Batterie / Basse / Synthé)
             if (drumSteps.isNotEmpty() || bassSteps.isNotEmpty() || synthSteps.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -627,6 +820,22 @@ private fun PendingPlanCard(
                             "${plan.rejectedCount} action(s) invalide(s) ignorée(s) par sécurité.",
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.accentDanger,
+                        )
+                    }
+                }
+            }
+
+            if (!hasError && plan.suggestions.isNotEmpty()) {
+                Text("Propositions IA (1 tap) :", style = MaterialTheme.typography.labelMedium, color = tokens.accentSecondary)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    plan.suggestions.forEach { sug ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { onRunSuggestion(sug.prompt) },
+                            label = { Text(sug.label, maxLines = 1) },
                         )
                     }
                 }

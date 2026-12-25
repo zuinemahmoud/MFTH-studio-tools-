@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
@@ -19,10 +21,12 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,26 +47,26 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiProviderConfig
 import com.example.ai.AiProviderType
+import com.example.ai.CloudModelDiscovery
+import com.example.ai.DiscoveredCloudModel
 import com.example.ai.LanProbeResult
 import com.example.ai.LocalServerProtocol
 import com.example.ui.theme.PulseForgeTheme
-
-private data class CloudEndpointPreset(val label: String, val provider: AiProviderType, val endpoint: String)
-
-private val cloudEndpointPresets = listOf(
-    CloudEndpointPreset("OpenAI", AiProviderType.OPENAI_COMPAT, "https://api.openai.com/v1/chat/completions"),
-    CloudEndpointPreset("OpenRouter", AiProviderType.OPENAI_COMPAT, "https://openrouter.ai/api/v1/chat/completions"),
-    CloudEndpointPreset("Groq", AiProviderType.OPENAI_COMPAT, "https://api.groq.com/openai/v1/chat/completions"),
-    CloudEndpointPreset("Mistral", AiProviderType.OPENAI_COMPAT, "https://api.mistral.ai/v1/chat/completions"),
-)
 
 @OptIn(ExperimentalLayoutApi::class)
 fun LazyListScope.aiCloudLanItems(
     config: AiProviderConfig,
     maskedKey: String?,
     hfTokenMasked: String?,
+    discoveredCloudModels: List<DiscoveredCloudModel>,
+    isDiscoveringCloudModels: Boolean,
+    cloudDiscoveryInfo: String?,
+    cloudDiscoveryError: String?,
+    freeCloudModelsOnly: Boolean,
     lanProbeResult: LanProbeResult?,
     isProbingLan: Boolean,
+    onToggleFreeCloudModelsOnly: (Boolean) -> Unit,
+    onDiscoverCloudModels: (AiProviderType, String, String) -> Unit,
     onSaveConfig: (AiProviderType, String, String, Boolean) -> Unit,
     onSaveApiKey: (AiProviderType, String) -> Unit,
     onDeleteApiKey: (AiProviderType) -> Unit,
@@ -71,7 +75,7 @@ fun LazyListScope.aiCloudLanItems(
     onProbeLan: (LocalServerProtocol, String) -> Unit,
     onSaveLanConfig: (LocalServerProtocol, String, String, Boolean) -> Unit,
 ) {
-    // 1. Sélecteur unifié de la source IA (Local + LAN + Cloud + Hors ligne)
+    // 1. Sélecteur unifié de la source IA + API Custom avec découverte & filtre gratuit
     item(key = "cloud_provider_card") {
         val tokens = PulseForgeTheme.tokens
         val focusManager = LocalFocusManager.current
@@ -82,6 +86,7 @@ fun LazyListScope.aiCloudLanItems(
         var modelId by remember(config.modelId) { mutableStateOf(config.modelId) }
         var autoFallback by remember(config.autoFallback) { mutableStateOf(config.autoFallback) }
         var apiKeyDraft by remember { mutableStateOf("") }
+        var modelFilterQuery by remember { mutableStateOf("") }
 
         Surface(
             color = tokens.surfaceElevated,
@@ -93,10 +98,10 @@ fun LazyListScope.aiCloudLanItems(
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Filled.Cloud, contentDescription = null, tint = tokens.accentPrimary)
-                    Text("Source IA active & Cloud BYOK", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("API Personnalisée, Modèles Gratuits & Fallback", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 }
                 Text(
-                    "Choisissez librement entre le LLM embarqué LiteRT-LM, un serveur LAN, un fournisseur cloud (clé chiffrée AES-256-GCM dans Android Keystore) ou le moteur hors ligne instantané.",
+                    "Connectez n'importe quelle API personnalisée (OpenRouter :free, Groq, Cerebras, Gemini, Mistral, proxy HTTPS) ou restez 100% gratuit hors ligne / sur l'appareil.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textMuted,
                 )
@@ -106,6 +111,7 @@ fun LazyListScope.aiCloudLanItems(
                             selected = provider == p,
                             onClick = { provider = p },
                             label = { Text(p.label, maxLines = 1) },
+                            modifier = Modifier.testTag("ai_provider_${p.id}"),
                         )
                     }
                 }
@@ -125,7 +131,7 @@ fun LazyListScope.aiCloudLanItems(
                                 color = tokens.accentSuccess,
                             )
                             Text(
-                                "Aucune clé API requise · Protégé par App Check · Streaming structuré avec bascule auto gemini-4-hydrogen → gemini-3.5-flash-lite.",
+                                "Aucune clé API requise · Protégé par App Check · Streaming structuré avec bascule auto.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.textSecondary,
                             )
@@ -134,36 +140,151 @@ fun LazyListScope.aiCloudLanItems(
                 }
 
                 if (provider == AiProviderType.GEMINI_COMPAT || provider == AiProviderType.OPENAI_COMPAT) {
-                    Text(provider.headerHint, style = MaterialTheme.typography.labelSmall, color = tokens.accentSecondary)
-                    if (provider == AiProviderType.OPENAI_COMPAT) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            cloudEndpointPresets.forEach { preset ->
+                    Text(
+                        "Préréglages accessibles à 0 € (tapez pour préremplir endpoint + modèle) :",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.accentSecondary,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        CloudModelDiscovery.presets
+                            .filter { preset ->
+                                provider == AiProviderType.OPENAI_COMPAT || preset.provider == provider
+                            }
+                            .forEach { preset ->
                                 FilterChip(
-                                    selected = endpoint == preset.endpoint,
-                                    onClick = { endpoint = preset.endpoint },
-                                    label = { Text(preset.label) },
+                                    selected = endpoint.trim().startsWith(preset.endpoint.substringBefore("/chat/completions").substringBefore("/models")),
+                                    onClick = {
+                                        provider = preset.provider
+                                        endpoint = preset.endpoint
+                                        if (modelId.isBlank() || CloudModelDiscovery.presets.any { it.defaultModel == modelId }) {
+                                            modelId = preset.defaultModel
+                                        }
+                                    },
+                                    label = { Text(preset.label, maxLines = 1) },
+                                    modifier = Modifier.testTag("ai_preset_${preset.id}"),
                                 )
                             }
-                        }
                     }
+
                     OutlinedTextField(
                         value = endpoint,
                         onValueChange = { endpoint = it },
-                        label = { Text("Endpoint HTTPS complet") },
+                        label = { Text("Endpoint HTTPS personnalisé (ex. https://openrouter.ai/api/v1)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("ai_endpoint_input"),
                     )
+
+                    // Découverte automatique /models + filtre Gratuit
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                focusManager.clearFocus(force = true)
+                                keyboard?.hide()
+                                onDiscoverCloudModels(provider, endpoint, apiKeyDraft)
+                            },
+                            enabled = endpoint.isNotBlank() && !isDiscoveringCloudModels,
+                            modifier = Modifier.weight(1f).testTag("ai_discover_models_button"),
+                        ) {
+                            Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isDiscoveringCloudModels) "Découverte…" else "Découvrir les modèles")
+                        }
+                    }
+
+                    if (isDiscoveringCloudModels) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+
+                    cloudDiscoveryError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.labelSmall, color = tokens.accentDanger)
+                    }
+                    cloudDiscoveryInfo?.let { info ->
+                        Text(info, style = MaterialTheme.typography.labelSmall, color = tokens.accentSuccess)
+                    }
+
+                    if (discoveredCloudModels.isNotEmpty()) {
+                        Surface(
+                            color = tokens.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, tokens.borderBright, RoundedCornerShape(10.dp)),
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Modèles gratuits uniquement (0 $)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = tokens.accentSuccess,
+                                    )
+                                    Switch(
+                                        checked = freeCloudModelsOnly,
+                                        onCheckedChange = onToggleFreeCloudModelsOnly,
+                                        modifier = Modifier.testTag("ai_free_models_filter_switch"),
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = modelFilterQuery,
+                                    onValueChange = { modelFilterQuery = it },
+                                    label = { Text("Filtrer par nom (gemma, llama, qwen…)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                val q = modelFilterQuery.trim().lowercase()
+                                val visibleModels = discoveredCloudModels
+                                    .filter { !freeCloudModelsOnly || it.isFree }
+                                    .filter { q.isEmpty() || it.id.lowercase().contains(q) || it.displayName.lowercase().contains(q) }
+                                    .take(24)
+
+                                if (visibleModels.isEmpty()) {
+                                    Text(
+                                        "Aucun modèle gratuit trouvé avec ce filtre — décochez « gratuits uniquement » ou changez de filtre.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textMuted,
+                                    )
+                                } else {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        visibleModels.forEach { m ->
+                                            val tag = if (m.isFree) "GRATUIT · " else ""
+                                            FilterChip(
+                                                selected = modelId == m.id,
+                                                onClick = { modelId = m.id },
+                                                label = { Text("$tag${m.id}", maxLines = 1) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = modelId,
                         onValueChange = { modelId = it },
-                        label = { Text("ID exact du modèle") },
+                        label = { Text("ID exact du modèle (ex. google/gemma-3-27b-it:free)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("ai_model_input"),
                     )
                     OutlinedTextField(
                         value = apiKeyDraft,
                         onValueChange = { apiKeyDraft = it },
-                        label = { Text(if (maskedKey != null) "Remplacer clé ($maskedKey)" else "Clé API (chiffrée Keystore)") },
+                        label = { Text(if (maskedKey != null) "Remplacer clé ($maskedKey)" else "Clé API (chiffrée Keystore · optionnelle pour découverte)") },
                         leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
@@ -186,7 +307,14 @@ fun LazyListScope.aiCloudLanItems(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Fallback musical local automatique", style = MaterialTheme.typography.bodySmall)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Chaîne de Fallback automatique", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Si l'API échoue (quota, hors-ligne), bascule vers le LLM local ou le compositeur gratuit hors ligne.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textMuted,
+                        )
+                    }
                     Switch(checked = autoFallback, onCheckedChange = { autoFallback = it })
                 }
 

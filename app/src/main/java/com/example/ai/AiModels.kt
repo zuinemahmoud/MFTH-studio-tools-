@@ -12,13 +12,64 @@ enum class AiProviderType(val id: String, val label: String, val headerHint: Str
     LOCAL_RUNTIME("local_file", "LLM local (LiteRT-LM CPU/GPU)", "Inférence embarquée sur l'appareil"),
     LAN_SERVER("lan", "Serveur LAN (Ollama / LM Studio)", "Réseau local privé (sans clé cloud)"),
     GEMINI_COMPAT("gemini", "Google Gemini (BYOK)", "En-tête x-goog-api-key"),
-    OPENAI_COMPAT("openai", "Compatible OpenAI (BYOK)", "En-tête Authorization: Bearer"),
-    OFFLINE_ONLY("offline", "Local hors ligne uniquement", "Aucune requête réseau");
+    OPENAI_COMPAT("openai", "API Custom / OpenAI", "Endpoint libre · découverte auto & modèles gratuits"),
+    OFFLINE_ONLY("offline", "Local hors ligne uniquement", "Aucune requête réseau · 100% gratuit");
 
     companion object {
         fun fromId(id: String): AiProviderType = entries.firstOrNull { it.id == id } ?: FIREBASE_GEMINI
     }
 }
+
+/**
+ * Mode de pilotage du studio :
+ * - MANUAL : l'utilisateur pilote tout seul (aucune application auto ni relance intrusive)
+ * - ASSISTED : co-production avec l'IA (l'IA compose scripts/partitions & propose des idées à valider)
+ * - AUTOMATIC : pilote automatique IA (génère, configure les sons/mastering/durée & applique directement)
+ */
+enum class AiControlMode(val id: String, val label: String, val description: String) {
+    MANUAL("manual", "Manuel", "Tout seul : contrôle 100% humain, zéro modification automatique"),
+    ASSISTED("assisted", "Assisté", "Ensemble : l'IA crée scripts, partitions et propositions à valider"),
+    AUTOMATIC("automatic", "Automatique", "Pilote auto IA : compose, masterise et applique tout en 1 clic");
+
+    companion object {
+        fun fromId(id: String): AiControlMode = entries.firstOrNull { it.id == id } ?: ASSISTED
+    }
+}
+
+/**
+ * Profil de mastering applicable par l'IA ou en 1 tap.
+ */
+enum class MasteringProfile(val id: String, val label: String, val masterGain: Float, val summary: String) {
+    PUNCHY_CLUB("punchy_club", "Club Punchy", 0.90f, "Compresseur actif, EQ punchy, sidechain basse"),
+    WARM_ANALOG("warm_analog", "Analog Chaud", 0.86f, "Saturation douce, graves ronds, aigus soyeux"),
+    LOFI_TAPE("lofi_tape", "Lo-Fi Tape", 0.82f, "Grain vintage, filtre adouci, dynamique feutrée"),
+    RADIO_LOUD("radio_loud", "Radio Fort", 0.95f, "Niveau maximisé propre, présence vocale/synthé"),
+    CLEAN_WIDE("clean_wide", "Neutre & Large", 0.85f, "Mix transparent équilibré sans compression lourde");
+
+    companion object {
+        fun fromId(id: String): MasteringProfile =
+            entries.firstOrNull { it.id == id } ?: PUNCHY_CLUB
+    }
+}
+
+/**
+ * Modèle découvert automatiquement depuis un endpoint `/models` (OpenRouter, Groq, OpenAI, Custom…).
+ */
+data class DiscoveredCloudModel(
+    val id: String,
+    val displayName: String,
+    val isFree: Boolean,
+    val pricingHint: String = "",
+    val contextLength: Int? = null,
+)
+
+/**
+ * Proposition / idée de suite générée par l'IA pour itérer rapidement sur le morceau.
+ */
+data class AiSuggestionChip(
+    val label: String,
+    val prompt: String,
+)
 
 data class AiProviderConfig(
     val provider: AiProviderType = AiProviderType.OFFLINE_ONLY,
@@ -27,6 +78,7 @@ data class AiProviderConfig(
     val autoFallback: Boolean = true,
     val lanConfig: LanServerConfig = LanServerConfig(),
     val microScoreMode: MicroScoreMode = MicroScoreMode.COMPACT_SCORE,
+    val controlMode: AiControlMode = AiControlMode.ASSISTED,
 )
 
 /**
@@ -41,10 +93,13 @@ data class StudioAiContext(
     val bassPresetId: String,
     val synthPresetId: String,
     val patternLengthSteps: Int,
+    val librarySamplesSummary: List<String> = emptyList(),
+    val controlMode: AiControlMode = AiControlMode.ASSISTED,
 )
 
 /**
- * Actions typées et validables permettant à l'IA de piloter toute l'application.
+ * Actions typées et validables permettant à l'IA de piloter toute l'application
+ * (batterie, basse, synthé, bibliothèque de samples, mastering, durée & live).
  */
 sealed interface AiAction {
     val label: String
@@ -125,6 +180,37 @@ sealed interface AiAction {
         override val label: String
             get() = "Mixeur ${bus.label} : ${(volume * 100).toInt()}%"
     }
+
+    data class AssignLibrarySample(
+        val sampleId: String,
+        val sampleName: String,
+        val padIndex: Int,
+    ) : AiAction {
+        override val label: String
+            get() = "Bibliothèque → Pad ${padIndex + 1} ($sampleName)"
+    }
+
+    data class SetTargetDuration(
+        val durationSeconds: Int,
+        val arrangementSummary: String = "",
+    ) : AiAction {
+        override val label: String
+            get() = "Durée cible → ${durationSeconds}s ($arrangementSummary)".trimEnd(' ', '(', ')')
+    }
+
+    data class SetMasteringProfile(
+        val profile: MasteringProfile,
+    ) : AiAction {
+        override val label: String
+            get() = "Mastering → ${profile.label}"
+    }
+
+    data class TriggerLiveMacro(
+        val macro: InstantLiveMacro,
+    ) : AiAction {
+        override val label: String
+            get() = "Macro Live → ${macro.label}"
+    }
 }
 
 data class AiPlanResult(
@@ -136,6 +222,8 @@ data class AiPlanResult(
     val fallbackReason: String? = null,
     val inferenceLatencyMs: Long? = null,
     val errorMessage: String? = null,
+    val scriptText: String = "",
+    val suggestions: List<AiSuggestionChip> = emptyList(),
 )
 
 data class AiHistoryItem(

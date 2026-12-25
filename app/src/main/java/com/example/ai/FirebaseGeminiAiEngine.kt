@@ -247,6 +247,8 @@ class FirebaseGeminiAiEngine {
                 sourceLabel = "Gemini · $usedModel",
                 usedFallback = false,
                 inferenceLatencyMs = latencyMs,
+                scriptText = parsed.scriptText,
+                suggestions = parsed.suggestions,
             )
             MicroLlmComposer.enrichIfPartial(prompt, context, basePlan)
         } catch (e: TimeoutCancellationException) {
