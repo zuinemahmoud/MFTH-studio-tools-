@@ -490,6 +490,10 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onSliceToPads = viewModel::sliceSampleToPads,
                                 onDeleteSample = viewModel::deleteLibrarySample,
                                 onShowMessage = viewModel::showToastMessage,
+                                waveformPreviews = ui.waveformPreviews,
+                                onRequestWaveform = viewModel::loadWaveformPreview,
+                                onUpdateMetadata = viewModel::updateLibrarySampleMetadata,
+                                onPreviewTrimmed = viewModel::previewTrimmedSample,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.AI -> AiScreen(
@@ -559,6 +563,19 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 freeCloudModelsOnly = ui.freeCloudModelsOnly,
                                 onToggleFreeCloudModelsOnly = viewModel::setFreeCloudModelsOnly,
                                 onDiscoverCloudModels = viewModel::discoverCloudModels,
+                                fallbackChain = ui.fallbackChain,
+                                isTestingCloudEndpoint = ui.isTestingCloudEndpoint,
+                                lastCloudTestResult = ui.lastCloudTestResult,
+                                onTestCloudEndpoint = viewModel::testCloudEndpoint,
+                                onSaveAdvancedOptions = viewModel::updateAdvancedAiOptions,
+                                onAddFallbackNode = viewModel::addFallbackNode,
+                                onUpdateFallbackNode = viewModel::updateFallbackNode,
+                                onRemoveFallbackNode = viewModel::removeFallbackNode,
+                                onMoveFallbackNode = viewModel::moveFallbackNode,
+                                onToggleFallbackNodeEnabled = viewModel::toggleFallbackNodeEnabled,
+                                onSaveFallbackNodeApiKey = viewModel::saveFallbackNodeApiKey,
+                                onDeleteFallbackNodeApiKey = viewModel::deleteFallbackNodeApiKey,
+                                onAddPresetToFallbackChain = viewModel::addPresetToFallbackChain,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.PATTERNS -> PatternsScreen(
@@ -738,6 +755,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
             onParamChange = { key, value -> viewModel.updatePadParam(padIdx, key, value, recordUndo = false) },
             onTrackLengthChange = { len -> viewModel.setTrackLength(padIdx, len) },
             onPreview = { viewModel.hitPad(padIdx, 0.9f) },
+            onClearCustomSample = { viewModel.clearPadCustomSample(padIdx) },
             onDismiss = viewModel::closePadEditor,
         )
     }

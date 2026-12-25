@@ -10,11 +10,16 @@ import com.example.sequencer.VelocityCurve
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
+import androidx.datastore.preferences.core.floatPreferencesKey
+import com.example.ai.AiAuthType
+import com.example.ai.AiFallbackNode
+import com.example.ai.FallbackChainCodec
+
 private val Context.pulseForgeDataStore by preferencesDataStore(name = "pulseforge_settings")
 
 data class StudioSettings(
-    val bufferFrames: Int = 256,
-    val lowLatencyMode: Boolean = true,
+    val bufferFrames: Int = 512,
+    val lowLatencyMode: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val velocityCurve: VelocityCurve = VelocityCurve.LINEAR,
     val calibrationMs: Int = 0,
@@ -26,6 +31,12 @@ data class StudioSettings(
     val aiEndpointUrl: String = "",
     val aiModelId: String = "",
     val aiAutoFallback: Boolean = true,
+    val aiAuthTypeId: String = AiAuthType.BEARER.id,
+    val aiCustomHeadersJson: String = "",
+    val aiTemperature: Float = 0.4f,
+    val aiMaxTokens: Int = 1400,
+    val aiUseJsonFormat: Boolean = true,
+    val aiFallbackChainJson: String = "",
     val lanProtocolId: String = "ollama",
     val lanBaseUrl: String = "",
     val lanModelId: String = "",
@@ -52,6 +63,12 @@ class SettingsStore(private val context: Context) {
         val AI_ENDPOINT_URL = stringPreferencesKey("ai_endpoint_url")
         val AI_MODEL_ID = stringPreferencesKey("ai_model_id")
         val AI_AUTO_FALLBACK = booleanPreferencesKey("ai_auto_fallback")
+        val AI_AUTH_TYPE = stringPreferencesKey("ai_auth_type")
+        val AI_CUSTOM_HEADERS = stringPreferencesKey("ai_custom_headers")
+        val AI_TEMPERATURE = floatPreferencesKey("ai_temperature")
+        val AI_MAX_TOKENS = intPreferencesKey("ai_max_tokens")
+        val AI_USE_JSON_FORMAT = booleanPreferencesKey("ai_use_json_format")
+        val AI_FALLBACK_CHAIN = stringPreferencesKey("ai_fallback_chain")
         val LAN_PROTOCOL_ID = stringPreferencesKey("lan_protocol_id")
         val LAN_BASE_URL = stringPreferencesKey("lan_base_url")
         val LAN_MODEL_ID = stringPreferencesKey("lan_model_id")
@@ -65,8 +82,8 @@ class SettingsStore(private val context: Context) {
 
     val settings: Flow<StudioSettings> = context.pulseForgeDataStore.data.map { prefs ->
         StudioSettings(
-            bufferFrames = prefs[Keys.BUFFER_FRAMES] ?: 256,
-            lowLatencyMode = prefs[Keys.LOW_LATENCY] ?: true,
+            bufferFrames = prefs[Keys.BUFFER_FRAMES] ?: 512,
+            lowLatencyMode = prefs[Keys.LOW_LATENCY] ?: false,
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
             velocityCurve = VelocityCurve.fromId(prefs[Keys.VELOCITY_CURVE] ?: "linear"),
             calibrationMs = prefs[Keys.CALIBRATION_MS] ?: 0,
@@ -78,6 +95,12 @@ class SettingsStore(private val context: Context) {
             aiEndpointUrl = prefs[Keys.AI_ENDPOINT_URL] ?: "",
             aiModelId = prefs[Keys.AI_MODEL_ID] ?: "",
             aiAutoFallback = prefs[Keys.AI_AUTO_FALLBACK] ?: true,
+            aiAuthTypeId = prefs[Keys.AI_AUTH_TYPE] ?: AiAuthType.BEARER.id,
+            aiCustomHeadersJson = prefs[Keys.AI_CUSTOM_HEADERS] ?: "",
+            aiTemperature = prefs[Keys.AI_TEMPERATURE] ?: 0.4f,
+            aiMaxTokens = prefs[Keys.AI_MAX_TOKENS] ?: 1400,
+            aiUseJsonFormat = prefs[Keys.AI_USE_JSON_FORMAT] ?: true,
+            aiFallbackChainJson = prefs[Keys.AI_FALLBACK_CHAIN] ?: "",
             lanProtocolId = prefs[Keys.LAN_PROTOCOL_ID] ?: "ollama",
             lanBaseUrl = prefs[Keys.LAN_BASE_URL] ?: "",
             lanModelId = prefs[Keys.LAN_MODEL_ID] ?: "",
@@ -128,6 +151,29 @@ class SettingsStore(private val context: Context) {
             it[Keys.AI_ENDPOINT_URL] = endpointUrl.trim()
             it[Keys.AI_MODEL_ID] = modelId.trim()
             it[Keys.AI_AUTO_FALLBACK] = autoFallback
+        }
+    }
+
+    suspend fun setAiAdvancedOptions(
+        authTypeId: String,
+        customHeadersJson: String,
+        temperature: Float,
+        maxTokens: Int,
+        useJsonFormat: Boolean,
+    ) {
+        context.pulseForgeDataStore.edit {
+            it[Keys.AI_AUTH_TYPE] = authTypeId
+            it[Keys.AI_CUSTOM_HEADERS] = customHeadersJson.trim()
+            it[Keys.AI_TEMPERATURE] = temperature.coerceIn(0f, 1.5f)
+            it[Keys.AI_MAX_TOKENS] = maxTokens.coerceIn(128, 8192)
+            it[Keys.AI_USE_JSON_FORMAT] = useJsonFormat
+        }
+    }
+
+    suspend fun setAiFallbackChain(nodes: List<AiFallbackNode>) {
+        val json = FallbackChainCodec.encode(nodes)
+        context.pulseForgeDataStore.edit {
+            it[Keys.AI_FALLBACK_CHAIN] = json
         }
     }
 

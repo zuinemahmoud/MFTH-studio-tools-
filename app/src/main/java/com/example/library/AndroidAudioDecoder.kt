@@ -86,6 +86,10 @@ object AndroidAudioDecoder {
 
             var outSampleRate = srcRateInit
             var outChannels = srcChannelsInit
+            var pcmEncoding = if (inputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                inputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else android.media.AudioFormat.ENCODING_PCM_16BIT
+
             val maxMonoSamples = targetSampleRate * AudioSampleProcessor.MAX_SAMPLE_SECONDS * 2
             val outChunks = ArrayList<FloatArray>(64)
             var totalMono = 0
@@ -94,11 +98,14 @@ object AndroidAudioDecoder {
             var inputEos = false
             var outputEos = false
             val timeoutUs = 10_000L
+            var idleCount = 0
 
             while (!outputEos && totalMono < maxMonoSamples) {
+                var hadActivity = false
                 if (!inputEos) {
                     val inIdx = codec.dequeueInputBuffer(timeoutUs)
                     if (inIdx >= 0) {
+                        hadActivity = true
                         val inBuf = codec.getInputBuffer(inIdx)
                         if (inBuf != null) {
                             val size = extractor.readSampleData(inBuf, 0)
@@ -115,6 +122,7 @@ object AndroidAudioDecoder {
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, timeoutUs)
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        hadActivity = true
                         val of = codec.outputFormat
                         if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             outSampleRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -122,22 +130,45 @@ object AndroidAudioDecoder {
                         if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             outChannels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
                         }
+                        if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
                     }
                     outIdx >= 0 -> {
+                        hadActivity = true
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && bufferInfo.size > 0) {
                             outBuf.position(bufferInfo.offset)
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
                             outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                            val shortCount = bufferInfo.size / 2
-                            val frames = shortCount / outChannels
+
+                            val bytesPerSample = when (pcmEncoding) {
+                                android.media.AudioFormat.ENCODING_PCM_FLOAT -> 4
+                                android.media.AudioFormat.ENCODING_PCM_32BIT -> 4
+                                android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+                                else -> 2 // ENCODING_PCM_16BIT
+                            }
+                            val sampleCount = bufferInfo.size / bytesPerSample
+                            val frames = sampleCount / outChannels
                             if (frames > 0) {
                                 val monoChunk = FloatArray(frames)
                                 val invCh = 1f / outChannels
                                 for (f in 0 until frames) {
                                     var sum = 0f
                                     for (c in 0 until outChannels) {
-                                        sum += outBuf.short / 32768f
+                                        val sampleVal: Float = when (pcmEncoding) {
+                                            android.media.AudioFormat.ENCODING_PCM_FLOAT -> outBuf.float
+                                            android.media.AudioFormat.ENCODING_PCM_32BIT -> outBuf.int / 2147483648f
+                                            android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                                                val b0 = outBuf.get().toInt() and 0xFF
+                                                val b1 = outBuf.get().toInt() and 0xFF
+                                                val b2 = outBuf.get().toInt() // signed byte
+                                                val s24 = (b2 shl 16) or (b1 shl 8) or b0
+                                                s24 / 8388608f
+                                            }
+                                            else -> outBuf.short / 32768f
+                                        }
+                                        sum += sampleVal
                                     }
                                     monoChunk[f] = (sum * invCh).coerceIn(-1f, 1f)
                                 }
@@ -150,6 +181,14 @@ object AndroidAudioDecoder {
                             outputEos = true
                         }
                     }
+                    else -> {
+                        if (!hadActivity) {
+                            idleCount++
+                            if (idleCount > 250) break
+                        } else {
+                            idleCount = 0
+                        }
+                    }
                 }
             }
 
@@ -160,11 +199,11 @@ object AndroidAudioDecoder {
                 chunk.copyInto(merged, offset)
                 offset += chunk.size
             }
-            val resampled = AudioSampleProcessor.linearResample(merged, outSampleRate, targetSampleRate)
-            return AudioSampleProcessor.DecodedAudio(
-                AudioSampleProcessor.clampDuration(resampled, targetSampleRate),
-                targetSampleRate,
-            )
+            val dcCleaned = AudioSampleProcessor.removeDcOffset(merged)
+            val resampled = AudioSampleProcessor.linearResample(dcCleaned, outSampleRate, targetSampleRate)
+            val clamped = AudioSampleProcessor.clampDuration(resampled, targetSampleRate)
+            AudioSampleProcessor.applyFadeEdges(clamped, 32)
+            return AudioSampleProcessor.DecodedAudio(clamped, targetSampleRate)
         } finally {
             try {
                 codec?.stop()

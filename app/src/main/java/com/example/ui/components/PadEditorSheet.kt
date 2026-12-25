@@ -49,6 +49,7 @@ fun PadEditorSheet(
     onParamChange: (key: String, value: Float) -> Unit,
     onTrackLengthChange: (Int) -> Unit,
     onPreview: () -> Unit,
+    onClearCustomSample: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -84,6 +85,31 @@ fun PadEditorSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textMuted,
                     )
+                    if (pad.customSampleId != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "Sample personnalisé",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.accentPrimary,
+                            )
+                            if (onClearCustomSample != null) {
+                                Button(
+                                    onClick = onClearCustomSample,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = tokens.surfaceElevated,
+                                        contentColor = tokens.textPrimary,
+                                    ),
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Text("Son d'usine", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
                 }
                 Button(
                     onClick = onPreview,

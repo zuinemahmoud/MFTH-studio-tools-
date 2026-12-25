@@ -20,6 +20,101 @@ enum class AiProviderType(val id: String, val label: String, val headerHint: Str
     }
 }
 
+enum class AiAuthType(val id: String, val label: String) {
+    BEARER("bearer", "Bearer Token"),
+    X_API_KEY("x_api_key", "En-tête x-api-key"),
+    API_KEY("api_key", "En-tête api-key (Azure)"),
+    NONE("none", "Sans clé (public)");
+
+    companion object {
+        fun fromId(id: String): AiAuthType = entries.firstOrNull { it.id == id } ?: BEARER
+    }
+}
+
+data class AiFallbackNode(
+    val id: String,
+    val label: String,
+    val provider: AiProviderType,
+    val endpointUrl: String = "",
+    val modelId: String = "",
+    val authType: AiAuthType = AiAuthType.BEARER,
+    val customHeadersJson: String = "",
+    val lanProtocol: LocalServerProtocol = LocalServerProtocol.OLLAMA,
+    val temperature: Float = 0.4f,
+    val maxTokens: Int = 1400,
+    val useJsonResponseFormat: Boolean = true,
+    val enabled: Boolean = true,
+    val apiKeyAlias: String? = null,
+) {
+    fun computedApiKeyAlias(): String = apiKeyAlias ?: "fallback_node_$id"
+}
+
+data class CloudConnectionTestResult(
+    val ok: Boolean,
+    val statusCode: Int = 0,
+    val latencyMs: Long = 0L,
+    val message: String,
+    val sampleSnippet: String = "",
+)
+
+object FallbackChainCodec {
+    fun encode(nodes: List<AiFallbackNode>): String {
+        val arr = org.json.JSONArray()
+        nodes.forEach { n ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("id", n.id)
+                    put("label", n.label)
+                    put("provider", n.provider.id)
+                    put("endpoint", n.endpointUrl)
+                    put("model", n.modelId)
+                    put("auth", n.authType.id)
+                    put("headers", n.customHeadersJson)
+                    put("lanProto", n.lanProtocol.id)
+                    put("temp", n.temperature.toDouble())
+                    put("maxTok", n.maxTokens)
+                    put("jsonMode", n.useJsonResponseFormat)
+                    put("enabled", n.enabled)
+                    put("keyAlias", n.apiKeyAlias ?: "")
+                },
+            )
+        }
+        return arr.toString()
+    }
+
+    fun decode(raw: String): List<AiFallbackNode> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(trimmed)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim().ifBlank { "node_$i" }
+                    val alias = o.optString("keyAlias").trim().ifBlank { null }
+                    add(
+                        AiFallbackNode(
+                            id = id,
+                            label = o.optString("label").ifBlank { "Fallback ${i + 1}" },
+                            provider = AiProviderType.fromId(o.optString("provider")),
+                            endpointUrl = o.optString("endpoint"),
+                            modelId = o.optString("model"),
+                            authType = AiAuthType.fromId(o.optString("auth", AiAuthType.BEARER.id)),
+                            customHeadersJson = o.optString("headers"),
+                            lanProtocol = LocalServerProtocol.fromId(o.optString("lanProto", LocalServerProtocol.OLLAMA.id)),
+                            temperature = o.optDouble("temp", 0.4).toFloat().coerceIn(0f, 1.5f),
+                            maxTokens = o.optInt("maxTok", 1400).coerceIn(128, 8192),
+                            useJsonResponseFormat = o.optBoolean("jsonMode", true),
+                            enabled = o.optBoolean("enabled", true),
+                            apiKeyAlias = alias,
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
 /**
  * Mode de pilotage du studio :
  * - MANUAL : l'utilisateur pilote tout seul (aucune application auto ni relance intrusive)
@@ -79,6 +174,12 @@ data class AiProviderConfig(
     val lanConfig: LanServerConfig = LanServerConfig(),
     val microScoreMode: MicroScoreMode = MicroScoreMode.COMPACT_SCORE,
     val controlMode: AiControlMode = AiControlMode.ASSISTED,
+    val authType: AiAuthType = AiAuthType.BEARER,
+    val customHeadersJson: String = "",
+    val temperature: Float = 0.4f,
+    val maxTokens: Int = 1400,
+    val useJsonResponseFormat: Boolean = true,
+    val fallbackChain: List<AiFallbackNode> = emptyList(),
 )
 
 /**

@@ -17,21 +17,87 @@ object AudioSampleProcessor {
 
     const val MAX_SAMPLE_SECONDS = 30
 
-    /** Rééchantillonne un buffer mono float32 de srcRate vers dstRate par interpolation linéaire. */
+    /**
+     * Rééchantillonne un buffer mono float32 de [srcRate] vers [dstRate].
+     * Applique un pré-filtrage doux lors du sous-échantillonnage et une interpolation cubique
+     * lors du sur-échantillonnage pour éviter le repliement spectral et les grésillements.
+     */
     fun linearResample(input: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
         if (input.isEmpty() || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) return input
         val ratio = srcRate.toDouble() / dstRate.toDouble()
         val outLen = ((input.size / ratio).roundToInt()).coerceAtLeast(1)
         val out = FloatArray(outLen)
         val maxIdx = input.size - 1
-        for (i in 0 until outLen) {
-            val srcPos = i * ratio
-            val idx0 = srcPos.toInt().coerceIn(0, maxIdx)
-            val idx1 = min(idx0 + 1, maxIdx)
-            val frac = (srcPos - idx0).toFloat()
-            out[i] = input[idx0] + (input[idx1] - input[idx0]) * frac
+        if (ratio > 1.05) {
+            // Sous-échantillonnage : lissage anti-repliement sur la fenêtre source
+            val halfWin = (ratio * 0.5).toInt().coerceIn(1, 6)
+            for (i in 0 until outLen) {
+                val center = (i * ratio).roundToInt().coerceIn(0, maxIdx)
+                val lo = max(0, center - halfWin)
+                val hi = min(maxIdx, center + halfWin)
+                var sum = 0.0
+                var weightSum = 0.0
+                for (k in lo..hi) {
+                    val dist = abs(k - i * ratio)
+                    val w = (1.0 - dist / (halfWin + 1.0)).coerceAtLeast(0.05)
+                    sum += input[k] * w
+                    weightSum += w
+                }
+                out[i] = (sum / weightSum).toFloat().coerceIn(-1f, 1f)
+            }
+        } else {
+            // Interpolation cubique Catmull-Rom pour une restitution lisse sans artefacts
+            for (i in 0 until outLen) {
+                val srcPos = i * ratio
+                val idx1 = srcPos.toInt().coerceIn(0, maxIdx)
+                val idx0 = max(0, idx1 - 1)
+                val idx2 = min(maxIdx, idx1 + 1)
+                val idx3 = min(maxIdx, idx1 + 2)
+                val t = (srcPos - idx1).toFloat()
+                val y0 = input[idx0]
+                val y1 = input[idx1]
+                val y2 = input[idx2]
+                val y3 = input[idx3]
+                val a0 = -0.5f * y0 + 1.5f * y1 - 1.5f * y2 + 0.5f * y3
+                val a1 = y0 - 2.5f * y1 + 2f * y2 - 0.5f * y3
+                val a2 = -0.5f * y0 + 0.5f * y2
+                val a3 = y1
+                out[i] = (((a0 * t + a1) * t + a2) * t + a3).coerceIn(-1f, 1f)
+            }
         }
         return out
+    }
+
+    /** Supprime la composante continue (DC offset) pour éviter les clics d'attaque/fin. */
+    fun removeDcOffset(input: FloatArray): FloatArray {
+        if (input.size < 8) return input
+        var sum = 0.0
+        for (s in input) sum += s
+        val mean = (sum / input.size).toFloat()
+        if (abs(mean) < 1e-4f) return input
+        return FloatArray(input.size) { (input[it] - mean).coerceIn(-1f, 1f) }
+    }
+
+    /** Extrait une enveloppe crête normalisée (0..1) en [bins] barres pour l'aperçu forme d'onde UI. */
+    fun computeWaveformPreview(input: FloatArray, bins: Int = 48): List<Float> {
+        val count = bins.coerceIn(8, 128)
+        if (input.isEmpty()) return List(count) { 0f }
+        val step = (input.size.toDouble() / count).coerceAtLeast(1.0)
+        val rawPeaks = FloatArray(count)
+        var globalPeak = 0f
+        for (b in 0 until count) {
+            val start = (b * step).toInt().coerceIn(0, input.size - 1)
+            val end = ((b + 1) * step).toInt().coerceIn(start + 1, input.size)
+            var localPeak = 0f
+            for (i in start until end) {
+                val a = abs(input[i])
+                if (a > localPeak) localPeak = a
+            }
+            rawPeaks[b] = localPeak
+            if (localPeak > globalPeak) globalPeak = localPeak
+        }
+        val norm = if (globalPeak > 1e-4f) 1f / globalPeak else 1f
+        return List(count) { (rawPeaks[it] * norm).coerceIn(0.04f, 1f) }
     }
 
     /** Normalise le pic absolu vers targetPeak (par défaut 0.95). */

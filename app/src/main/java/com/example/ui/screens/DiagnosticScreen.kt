@@ -240,7 +240,7 @@ fun DiagnosticScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
             ) {
-                listOf(128, 256, 512, 1024).forEach { frames ->
+                listOf(128, 256, 512, 1024, 2048).forEach { frames ->
                     FilterChip(
                         selected = settings.bufferFrames == frames,
                         onClick = { onBufferFramesChange(frames) },

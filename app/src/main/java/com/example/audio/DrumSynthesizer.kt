@@ -27,7 +27,7 @@ object DrumSynthesizer {
                 DrumKitType.TECHNO -> synthTechno(pad, sr)
                 DrumKitType.MOROCCAN -> synthMoroccan(pad, sr)
             }
-            normalize(raw, 0.94f)
+            polishBuffer(raw, sr, 0.88f)
         }
         // Banque B : variantes pré-synthétisées plus punchy/harmoniques (chaque pad est réellement différent)
         return Array(TOTAL_PADS) { pad ->
@@ -52,25 +52,27 @@ object DrumSynthesizer {
             phase += TWO_PI * freq / sr
             out[i] = (sin(phase) * env * (if (accent) 0.72 else 0.45)).toFloat()
         }
-        return out
+        return polishBuffer(out, sr, 0.78f)
     }
 
     private fun createBankBVariant(base: FloatArray, index: Int, sr: Int): FloatArray {
         val out = FloatArray(base.size)
-        val driveAmt = if (index < 4) 1.55f else 1.25f
-        val bitStep = if (index % 3 == 0) 0.04f else 0.0f
+        val driveAmt = if (index < 4) 1.38f else 1.22f
+        // Filtre doux passe-haut 1-pôle sur l'attaque pour ajouter de la présence sans aliasing
+        var lp = 0f
+        val hpAlpha = (TWO_PI * 1100.0 / sr).toFloat().coerceIn(0.05f, 0.45f)
+        val attackLen = (sr * 0.025f).toInt().coerceAtLeast(64)
         for (i in base.indices) {
-            var s = tanh((base[i] * driveAmt).toDouble()).toFloat()
-            if (bitStep > 0f) {
-                s = kotlin.math.round(s / bitStep) * bitStep
-            }
-            // Légère brillance transitoire
-            if (i > 0 && i < sr / 30) {
-                s = (s + (base[i] - base[i - 1]) * 0.35f).coerceIn(-1f, 1f)
-            }
-            out[i] = s
+            val x = base[i]
+            lp += hpAlpha * (x - lp)
+            val snap = if (i < attackLen) {
+                val env = 1f - i.toFloat() / attackLen
+                (x - lp) * 0.24f * env
+            } else 0f
+            val warm = tanh(((x + snap) * driveAmt).toDouble()).toFloat()
+            out[i] = warm
         }
-        return normalize(out, 0.92f)
+        return polishBuffer(out, sr, 0.86f)
     }
 
     private fun synth808(pad: Int, sr: Int): FloatArray {
@@ -119,18 +121,22 @@ object DrumSynthesizer {
 
     private fun synthLoFi(pad: Int, sr: Int): FloatArray {
         val raw = synth808(pad, sr)
-        // Saturation chaleureuse + léger filtrage passe-bas + réduction de résolution douce
+        // Saturation analogique douce + filtrage bande vintage sans grésillement numérique
         val out = FloatArray(raw.size)
         var lp = 0f
-        val alpha = if (pad in 4..5 || pad == 12) 0.42f else 0.28f
-        val hold = if (pad == 1 || pad == 2) 3 else 2
-        var last = 0f
+        var hpState = 0f
+        var prevX = 0f
+        val lpCut = if (pad in 4..5 || pad == 12) 6800.0 else 3400.0
+        val lpAlpha = (TWO_PI * lpCut / sr).toFloat().coerceIn(0.08f, 0.65f)
+        val hpAlpha = (1.0 / (1.0 + TWO_PI * 35.0 / sr)).toFloat()
         for (i in raw.indices) {
-            if (i % hold == 0) {
-                last = kotlin.math.round(raw[i] * 48f) / 48f
-            }
-            lp += alpha * (last - lp)
-            out[i] = tanh((lp * 1.45).toDouble()).toFloat()
+            val x = raw[i]
+            hpState = hpAlpha * (hpState + x - prevX)
+            prevX = x
+            lp += lpAlpha * (hpState - lp)
+            // Chaleur asymétrique type bande magnétique (2e harmonique subtile)
+            val driven = lp * 1.28f + 0.08f * lp * lp
+            out[i] = tanh(driven.toDouble()).toFloat()
         }
         return out
     }
@@ -320,20 +326,28 @@ object DrumSynthesizer {
         val len = (sr * durationSec).toInt()
         val out = FloatArray(len)
         val freqs = doubleArrayOf(205.3, 304.4, 369.6, 522.7, 540.0, 800.0)
-        var prev = 0.0
+        // Filtre passe-haut RC à ~5.5 kHz pour des charleys propres sans aliasing de carrés naïfs
+        val hpAlpha = (1.0 / (1.0 + TWO_PI * 5500.0 / sr)).coerceIn(0.45, 0.92)
+        var hpState = 0.0
+        var prevMix = 0.0
+        val nyquistLimit = sr * 0.42
         for (i in 0 until len) {
             val t = i.toDouble() / sr
             var sq = 0.0
             for (f in freqs) {
-                sq += if (sin(TWO_PI * f * t) >= 0.0) 1.0 else -1.0
+                val w = TWO_PI * f * t
+                var partial = sin(w)
+                if (f * 3.0 < nyquistLimit) partial += 0.33 * sin(w * 3.0)
+                if (f * 5.0 < nyquistLimit) partial += 0.18 * sin(w * 5.0)
+                sq += partial * 0.78
             }
             sq /= freqs.size
             val n = rng.nextDouble() * 2.0 - 1.0
             val mixed = sq * metalMix + n * (1f - metalMix)
-            val hp = mixed - prev
-            prev = mixed * 0.72
+            hpState = hpAlpha * (hpState + mixed - prevMix)
+            prevMix = mixed
             val env = exp(-t * decay)
-            out[i] = (hp * env * 0.85).toFloat()
+            out[i] = tanh(hpState * env * 1.35).toFloat()
         }
         return out
     }
@@ -367,14 +381,17 @@ object DrumSynthesizer {
         val len = (sr * durationSec).toInt()
         val out = FloatArray(len)
         var lp = 0.0
+        val lpAlpha = (TWO_PI * 3600.0 / sr).coerceIn(0.1, 0.7)
         for (i in 0 until len) {
             val t = i.toDouble() / sr
-            val s1 = if (sin(TWO_PI * f1 * t) >= 0.0) 1.0 else -1.0
-            val s2 = if (sin(TWO_PI * f2 * t) >= 0.0) 1.0 else -1.0
-            val raw = (s1 + s2) * 0.5
-            lp += 0.28 * (raw - lp)
+            val w1 = TWO_PI * f1 * t
+            val w2 = TWO_PI * f2 * t
+            val s1 = sin(w1) + 0.33 * sin(w1 * 3.0) + 0.18 * sin(w1 * 5.0)
+            val s2 = sin(w2) + 0.33 * sin(w2 * 3.0) + 0.18 * sin(w2 * 5.0)
+            val raw = (s1 + s2) * 0.42
+            lp += lpAlpha * (raw - lp)
             val env = exp(-t * decay)
-            out[i] = (lp * env * 0.9).toFloat()
+            out[i] = tanh(lp * env * 1.15).toFloat()
         }
         return out
     }
@@ -565,6 +582,30 @@ object DrumSynthesizer {
             out[i] = tanh((cur * 0.85 + body) * 1.4).toFloat()
         }
         return out
+    }
+
+    private fun polishBuffer(buffer: FloatArray, sr: Int, targetPeak: Float): FloatArray {
+        if (buffer.isEmpty()) return buffer
+        // 1. Suppression composante continue (DC offset)
+        var sum = 0.0
+        for (s in buffer) sum += s
+        val mean = (sum / buffer.size).toFloat()
+        if (kotlin.math.abs(mean) > 1e-4f) {
+            for (i in buffer.indices) {
+                buffer[i] = buffer[i] - mean
+            }
+        }
+        // 2. Micro fondu d'attaque (~0.4 ms) et fondu de queue (~4 ms) anti-clic
+        val fadeIn = ((sr * 0.0004f).toInt()).coerceIn(8, (buffer.size / 6).coerceAtLeast(8))
+        for (i in 0 until minOf(fadeIn, buffer.size)) {
+            buffer[i] *= (i.toFloat() / fadeIn)
+        }
+        val fadeOut = ((sr * 0.004f).toInt()).coerceIn(16, (buffer.size / 4).coerceAtLeast(16))
+        for (i in 0 until minOf(fadeOut, buffer.size)) {
+            val g = i.toFloat() / fadeOut
+            buffer[buffer.size - 1 - i] *= g
+        }
+        return normalize(buffer, targetPeak)
     }
 
     private fun normalize(buffer: FloatArray, targetPeak: Float): FloatArray {

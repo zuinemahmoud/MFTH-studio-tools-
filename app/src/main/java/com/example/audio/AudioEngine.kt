@@ -55,6 +55,7 @@ interface AudioEngine {
     fun setCustomPadSample(padIndex: Int, pcm: FloatArray)
     fun clearCustomPadSample(padIndex: Int)
     fun clearAllCustomPadSamples()
+    fun getCustomPadSamplesSnapshot(): Array<FloatArray?> = Array(com.example.sequencer.TOTAL_PADS) { null }
     fun previewSample(pcm: FloatArray)
     fun clearClipIndicator()
 

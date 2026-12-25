@@ -126,7 +126,10 @@ class MicRecorder(private val sampleRate: Int) {
             totalSamples = 0
             out
         }
-        return AudioSampleProcessor.clampDuration(merged, sampleRate)
+        val clamped = AudioSampleProcessor.clampDuration(merged, sampleRate)
+        val dcCleaned = AudioSampleProcessor.removeDcOffset(clamped)
+        AudioSampleProcessor.applyFadeEdges(dcCleaned, 64)
+        return dcCleaned
     }
 
     fun release() {

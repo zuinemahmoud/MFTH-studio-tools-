@@ -58,8 +58,8 @@ import kotlin.math.tanh
  */
 class AudioTrackEngine(
     context: Context,
-    initialBufferFrames: Int = 256,
-    initialLowLatency: Boolean = true,
+    initialBufferFrames: Int = 512,
+    initialLowLatency: Boolean = false,
 ) : AudioEngine {
 
     private val appContext = context.applicationContext
@@ -241,7 +241,7 @@ class AudioTrackEngine(
                     pitchCents = FloatArray(TOTAL_PADS) { pads.getOrNull(it)?.totalPitchCents ?: 0f },
                     trimStart = FloatArray(TOTAL_PADS) { (pads.getOrNull(it)?.trimStart ?: 0f).coerceIn(0f, 0.95f) },
                     trimEnd = FloatArray(TOTAL_PADS) { (pads.getOrNull(it)?.trimEnd ?: 1f).coerceIn(0.05f, 1f) },
-                    attackSamples = FloatArray(TOTAL_PADS) { ((pads.getOrNull(it)?.attackMs ?: 1f) * srMs).coerceAtLeast(16f) },
+                    attackSamples = FloatArray(TOTAL_PADS) { ((pads.getOrNull(it)?.attackMs ?: 1f) * srMs).coerceAtLeast(24f) },
                     holdSamples = FloatArray(TOTAL_PADS) { ((pads.getOrNull(it)?.holdMs ?: 20f) * srMs).coerceAtLeast(0f) },
                     decaySamples = FloatArray(TOTAL_PADS) { ((pads.getOrNull(it)?.decayMs ?: 450f) * srMs).coerceAtLeast(64f) },
                     filterCutoffHz = FloatArray(TOTAL_PADS) { (pads.getOrNull(it)?.filterCutoffHz ?: 18000f).coerceIn(80f, 18000f) },
@@ -278,8 +278,9 @@ class AudioTrackEngine(
         @JvmField var sendA = 0f
         @JvmField var sendB = 0f
         @JvmField var drive = 0f
-        @JvmField var filterAlpha = 1f
-        @JvmField var filterRes = 0f
+        @JvmField var filterBypass = true
+        @JvmField var filterAlpha = 0.5f
+        @JvmField var filterRes = 0.7f
         @JvmField var filterLp = 0f
         @JvmField var filterBp = 0f
         @JvmField var envStage = 0
@@ -474,6 +475,10 @@ class AudioTrackEngine(
         customSamplesRef.set(Array(TOTAL_PADS) { null })
     }
 
+    override fun getCustomPadSamplesSnapshot(): Array<FloatArray?> {
+        return customSamplesRef.get().copyOf()
+    }
+
     override fun previewSample(pcm: FloatArray) {
         if (pcm.isEmpty()) return
         previewSampleRef.set(pcm)
@@ -549,8 +554,11 @@ class AudioTrackEngine(
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_FLOAT,
         )
-        val minBytes = (if (rawMinBytes > 0) rawMinBytes else 4096).coerceAtLeast(requestedFrames * 8)
-        val desiredBytes = (requestedFrames * 2 * 4).coerceAtLeast(minBytes)
+        // Stereo Float32 = 8 bytes/frame ; prévoir un tampon anneau généreux pour éviter tout underrun
+        val hardwareMinBytes = if (rawMinBytes > 0) rawMinBytes else 8192
+        val minBytes = hardwareMinBytes.coerceAtLeast(requestedFrames * 8)
+        val blockMultiplier = if (lowLatency) 3 else 4
+        val desiredBytes = maxOf(requestedFrames * blockMultiplier * 8, hardwareMinBytes * 2)
 
         fun createTrack(bytes: Int, perfMode: Int): AudioTrack {
             return AudioTrack.Builder()
@@ -573,10 +581,11 @@ class AudioTrackEngine(
                 .build()
         }
 
+        // Ne jamais utiliser PERFORMANCE_MODE_POWER_SAVING (génère des micro-coupures OS en temps réel)
         val primaryMode = if (lowLatency) {
             AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
         } else {
-            AudioTrack.PERFORMANCE_MODE_POWER_SAVING
+            AudioTrack.PERFORMANCE_MODE_NONE
         }
         val primary = runCatching { createTrack(desiredBytes, primaryMode) }.getOrNull()
         if (primary != null && primary.state == AudioTrack.STATE_INITIALIZED) {
@@ -584,10 +593,9 @@ class AudioTrackEngine(
         }
         runCatching { primary?.release() }
 
-        // Fallback sûr en mode standard avec buffer doublé si le mode basse latence échoue
-        val safeBytes = (desiredBytes * 2).coerceAtLeast(minBytes * 2)
-        val fallback = createTrack(safeBytes, AudioTrack.PERFORMANCE_MODE_NONE)
-        return fallback
+        // Fallback sûr en mode standard avec tampon doublé
+        val safeBytes = maxOf(desiredBytes * 2, minBytes * 2)
+        return createTrack(safeBytes, AudioTrack.PERFORMANCE_MODE_NONE)
     }
 
     private fun audioLoop() {
@@ -629,7 +637,7 @@ class AudioTrackEngine(
         val combStoreR = FloatArray(4)
 
         var track: AudioTrack? = runCatching { buildAudioTrack(targetBufferFrames, lowLatencyMode) }.getOrNull()
-        var actualBlockFrames = targetBufferFrames.coerceIn(128, 1024)
+        var actualBlockFrames = targetBufferFrames.coerceIn(128, 2048)
         var outBuffer = FloatArray(actualBlockFrames * 2)
         if (track?.state == AudioTrack.STATE_INITIALIZED) {
             runCatching { track.play() }
@@ -664,6 +672,10 @@ class AudioTrackEngine(
         var clipFlag = false
         var lastStatsPushNs = 0L
         var cpuLoadEma = 0f
+        var dcPrevInL = 0f
+        var dcPrevOutL = 0f
+        var dcPrevInR = 0f
+        var dcPrevOutR = 0f
 
         fun nextRandFloat(): Float {
             rngState = rngState xor (rngState shr 12)
@@ -740,15 +752,17 @@ class AudioTrackEngine(
             v.sendA = pads.sendA[padIndex]
             v.sendB = pads.sendB[padIndex]
             v.drive = pads.drive[padIndex]
-            val cutoff = pads.filterCutoffHz[padIndex].coerceIn(80f, currentSampleRate * 0.44f)
-            v.filterAlpha = (2.0 * sin(PI * cutoff / currentSampleRate)).toFloat().coerceIn(0.01f, 1.4f)
-            v.filterRes = (1f - pads.filterRes[padIndex] * 0.88f).coerceIn(0.12f, 1f)
+            val cutoff = pads.filterCutoffHz[padIndex].coerceIn(80f, 18000f)
+            v.filterBypass = cutoff >= 17500f
+            val fc = cutoff.coerceAtMost(currentSampleRate * 0.44f)
+            v.filterAlpha = sin(PI * fc / currentSampleRate).toFloat().coerceIn(0.005f, 0.72f)
+            v.filterRes = (1f - pads.filterRes[padIndex] * 0.82f).coerceIn(0.22f, 1f)
             v.filterLp = 0f
             v.filterBp = 0f
             v.envStage = 0
             v.envPos = 0f
             v.envLevel = 0f
-            v.attackSamples = pads.attackSamples[padIndex]
+            v.attackSamples = pads.attackSamples[padIndex].coerceAtLeast(24f)
             v.holdSamples = pads.holdSamples[padIndex]
             v.decaySamples = pads.decaySamples[padIndex]
         }
@@ -773,14 +787,15 @@ class AudioTrackEngine(
             v.sendA = 0f
             v.sendB = 0f
             v.drive = 0f
-            v.filterAlpha = 1.4f
-            v.filterRes = 1f
+            v.filterBypass = true
+            v.filterAlpha = 0.5f
+            v.filterRes = 0.9f
             v.filterLp = 0f
             v.filterBp = 0f
             v.envStage = 0
             v.envPos = 0f
             v.envLevel = 0f
-            v.attackSamples = 16f
+            v.attackSamples = 24f
             v.holdSamples = buf.size.toFloat()
             v.decaySamples = 256f
         }
@@ -800,13 +815,14 @@ class AudioTrackEngine(
             v.stepRate = 1.0
             v.reverse = false
             v.loop = false
-            v.gainL = 0.85f
-            v.gainR = 0.85f
+            v.gainL = 0.82f
+            v.gainR = 0.82f
             v.sendA = 0f
             v.sendB = 0f
             v.drive = 0f
-            v.filterAlpha = 1.4f
-            v.filterRes = 1f
+            v.filterBypass = true
+            v.filterAlpha = 0.5f
+            v.filterRes = 0.9f
             v.filterLp = 0f
             v.filterBp = 0f
             v.envStage = 0
@@ -857,6 +873,10 @@ class AudioTrackEngine(
                     combStoreL[c] = 0f
                     combStoreR[c] = 0f
                 }
+                dcPrevInL = 0f
+                dcPrevOutL = 0f
+                dcPrevInR = 0f
+                dcPrevOutR = 0f
             }
         }
 
@@ -981,10 +1001,14 @@ class AudioTrackEngine(
                     track?.release()
                 } catch (_: Exception) { }
                 track = runCatching { buildAudioTrack(targetBufferFrames, lowLatencyMode) }.getOrNull()
-                actualBlockFrames = targetBufferFrames.coerceIn(128, 1024)
+                actualBlockFrames = targetBufferFrames.coerceIn(128, 2048)
                 if (outBuffer.size != actualBlockFrames * 2) {
                     outBuffer = FloatArray(actualBlockFrames * 2)
                 }
+                dcPrevInL = 0f
+                dcPrevOutL = 0f
+                dcPrevInR = 0f
+                dcPrevOutR = 0f
                 if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
                     runCatching { track.play() }
                     underrunBaseline.set(runCatching { track.underrunCount }.getOrDefault(0))
@@ -1161,17 +1185,23 @@ class AudioTrackEngine(
                     var s = buf[idx0] + (buf[idx1] - buf[idx0]) * frac
 
                     if (v.drive > 0.01f) {
-                        s = tanh((s * (1f + v.drive * 4f)).toDouble()).toFloat()
+                        s = tanh((s * (1f + v.drive * 3f)).toDouble()).toFloat()
                     }
-                    if (v.filterAlpha < 1.35f) {
-                        val hp = s - v.filterLp - v.filterRes * v.filterBp
-                        v.filterBp += v.filterAlpha * hp
-                        v.filterLp += v.filterAlpha * v.filterBp
-                        if (v.filterLp.isNaN() || v.filterBp.isNaN()) {
+                    if (!v.filterBypass) {
+                        val a = v.filterAlpha
+                        val r = v.filterRes
+                        val hp1 = s - v.filterLp - r * v.filterBp
+                        v.filterBp += a * hp1
+                        v.filterLp += a * v.filterBp
+                        val hp2 = s - v.filterLp - r * v.filterBp
+                        v.filterBp += a * hp2
+                        v.filterLp += a * v.filterBp
+                        if (!v.filterLp.isFinite() || !v.filterBp.isFinite()) {
                             v.filterLp = 0f
                             v.filterBp = 0f
+                        } else {
+                            s = v.filterLp.coerceIn(-4f, 4f)
                         }
-                        s = v.filterLp
                     }
 
                     when (v.envStage) {
@@ -1303,20 +1333,31 @@ class AudioTrackEngine(
                 }
 
                 // ---- Bus Master ----
-                val sumL = dOutL + bOutL + sOutL + auxDL * 0.42f + revL * 0.16f
-                val sumR = dOutR + bOutR + sOutR + auxDR * 0.42f + revR * 0.16f
+                val sumL = (dOutL + bOutL + sOutL) * 0.76f + auxDL * 0.36f + revL * 0.14f
+                val sumR = (dOutR + bOutR + sOutR) * 0.76f + auxDR * 0.36f + revR * 0.14f
                 masterFx.processStereo(sumL, sumR, fxMasterSlots, bpm, 0f)
 
-                var outL = masterFx.outL * masterBusGain
-                var outR = masterFx.outR * masterBusGain
-                if (!outL.isFinite()) outL = 0f
-                if (!outR.isFinite()) outR = 0f
-                val rawPeak = maxOf(abs(outL), abs(outR))
-                if (rawPeak > 0.99f) clipFlag = true
+                var rawL = masterFx.outL * masterBusGain
+                var rawR = masterFx.outR * masterBusGain
+                if (!rawL.isFinite()) rawL = 0f
+                if (!rawR.isFinite()) rawR = 0f
+
+                // Filtre DC 1-pôle avant limiteur pour supprimer tout offset basse fréquence
+                val dcL = rawL - dcPrevInL + 0.995f * dcPrevOutL
+                dcPrevInL = rawL
+                dcPrevOutL = if (dcL.isFinite()) dcL else 0f
+                val dcR = rawR - dcPrevInR + 0.995f * dcPrevOutR
+                dcPrevInR = rawR
+                dcPrevOutR = if (dcR.isFinite()) dcR else 0f
+
+                val cleanL = dcPrevOutL
+                val cleanR = dcPrevOutR
+                val rawPeak = maxOf(abs(cleanL), abs(cleanR))
+                if (rawPeak > 1.05f) clipFlag = true
                 if (rawPeak > blockMasterPeak) blockMasterPeak = rawPeak
 
-                outL = tanh(outL.toDouble()).toFloat()
-                outR = tanh(outR.toDouble()).toFloat()
+                val outL = tanh(cleanL.toDouble()).toFloat().coerceIn(-0.995f, 0.995f)
+                val outR = tanh(cleanR.toDouble()).toFloat().coerceIn(-0.995f, 0.995f)
 
                 val base = i * 2
                 outBuffer[base] = outL

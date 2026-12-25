@@ -11,7 +11,7 @@ data class AudioEngineStats(
     val currentStep: Int = -1,
     val barCount: Long = 0L,
     val sampleRate: Int = 48000,
-    val bufferFrames: Int = 256,
+    val bufferFrames: Int = 512,
     val estimatedLatencyMs: Float = 0f,
     val underrunCount: Int = 0,
     val cpuLoadPercent: Float = 0f,

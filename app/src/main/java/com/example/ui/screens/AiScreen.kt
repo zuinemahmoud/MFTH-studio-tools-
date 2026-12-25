@@ -57,7 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiAction
 import com.example.ai.AiActionCategory
+import com.example.ai.AiAuthType
 import com.example.ai.AiControlMode
+import com.example.ai.AiFallbackNode
 import com.example.ai.AiHistoryItem
 import com.example.ai.AiPlanResult
 import com.example.ai.AiProviderConfig
@@ -65,6 +67,8 @@ import com.example.ai.AiProviderType
 import com.example.ai.AiQuickAction
 import com.example.ai.AiQuickActionsCatalog
 import com.example.ai.CatalogModelFile
+import com.example.ai.CloudConnectionTestResult
+import com.example.ai.CloudEndpointPreset
 import com.example.ai.DeviceAiCapability
 import com.example.ai.DiscoveredCloudModel
 import com.example.ai.HfRepoSummary
@@ -158,6 +162,19 @@ fun AiScreen(
     freeCloudModelsOnly: Boolean = true,
     onToggleFreeCloudModelsOnly: (Boolean) -> Unit = {},
     onDiscoverCloudModels: (AiProviderType, String, String) -> Unit = { _, _, _ -> },
+    fallbackChain: List<AiFallbackNode> = emptyList(),
+    isTestingCloudEndpoint: Boolean = false,
+    lastCloudTestResult: CloudConnectionTestResult? = null,
+    onTestCloudEndpoint: (AiProviderType, String, String, String, AiAuthType, String) -> Unit = { _, _, _, _, _, _ -> },
+    onSaveAdvancedOptions: (AiAuthType, String, Float, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onAddFallbackNode: (AiFallbackNode) -> Unit = {},
+    onUpdateFallbackNode: (AiFallbackNode) -> Unit = {},
+    onRemoveFallbackNode: (String) -> Unit = {},
+    onMoveFallbackNode: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleFallbackNodeEnabled: (String) -> Unit = {},
+    onSaveFallbackNodeApiKey: (String, String) -> Unit = { _, _ -> },
+    onDeleteFallbackNodeApiKey: (String) -> Unit = {},
+    onAddPresetToFallbackChain: (CloudEndpointPreset) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -715,6 +732,19 @@ fun AiScreen(
                     onDeleteHfToken = onDeleteHfToken,
                     onProbeLan = onProbeLan,
                     onSaveLanConfig = onSaveLanConfig,
+                    fallbackChain = fallbackChain,
+                    isTestingCloudEndpoint = isTestingCloudEndpoint,
+                    lastCloudTestResult = lastCloudTestResult,
+                    onTestCloudEndpoint = onTestCloudEndpoint,
+                    onSaveAdvancedOptions = onSaveAdvancedOptions,
+                    onAddFallbackNode = onAddFallbackNode,
+                    onUpdateFallbackNode = onUpdateFallbackNode,
+                    onRemoveFallbackNode = onRemoveFallbackNode,
+                    onMoveFallbackNode = onMoveFallbackNode,
+                    onToggleFallbackNodeEnabled = onToggleFallbackNodeEnabled,
+                    onSaveFallbackNodeApiKey = onSaveFallbackNodeApiKey,
+                    onDeleteFallbackNodeApiKey = onDeleteFallbackNodeApiKey,
+                    onAddPresetToFallbackChain = onAddPresetToFallbackChain,
                 )
             }
 

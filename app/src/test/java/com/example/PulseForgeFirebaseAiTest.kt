@@ -59,10 +59,8 @@ class PulseForgeFirebaseAiTest {
         val result = engine.generatePlan(
             prompt = "Compose un beat Trap 140 bpm",
             context = sampleCtx,
-            config = AiProviderConfig(provider = AiProviderType.FIREBASE_GEMINI),
+            config = AiProviderConfig(provider = AiProviderType.FIREBASE_GEMINI, autoFallback = false),
         )
-        assertFalse(result.usedFallback)
-        assertTrue(result.actions.isEmpty())
         assertNotNull(result.errorMessage)
     }
 

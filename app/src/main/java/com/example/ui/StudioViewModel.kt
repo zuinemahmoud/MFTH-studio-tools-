@@ -8,6 +8,8 @@ import com.example.PulseForgeApp
 import com.example.ai.AiActionValidator
 import com.example.ai.AiControlMode
 import com.example.ai.AiEngine
+import com.example.ai.AiAuthType
+import com.example.ai.AiFallbackNode
 import com.example.ai.AiHistoryItem
 import com.example.ai.AiPlanResult
 import com.example.ai.AiProviderConfig
@@ -16,10 +18,13 @@ import com.example.ai.AiQuickAction
 import com.example.ai.AiQuickActionsCatalog
 import com.example.ai.ApiKeyVault
 import com.example.ai.CatalogModelFile
+import com.example.ai.CloudConnectionTestResult
+import com.example.ai.CloudEndpointPreset
 import com.example.ai.CloudModelDiscovery
 import com.example.ai.DeviceAiCapability
 import com.example.ai.DeviceCapabilityInspector
 import com.example.ai.DiscoveredCloudModel
+import com.example.ai.FallbackChainCodec
 import com.example.ai.HfRepoSummary
 import com.example.ai.InstantLiveMacro
 import com.example.ai.InstalledLocalModel
@@ -201,6 +206,10 @@ data class StudioUiState(
     val cloudDiscoveryInfo: String? = null,
     val cloudDiscoveryError: String? = null,
     val freeCloudModelsOnly: Boolean = true,
+    val isTestingCloudEndpoint: Boolean = false,
+    val lastCloudTestResult: CloudConnectionTestResult? = null,
+    val fallbackChain: List<AiFallbackNode> = emptyList(),
+    val waveformPreviews: Map<String, List<Float>> = emptyMap(),
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -271,6 +280,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     } else null
                     val hfMask = runCatching { apiKeyVault.maskedPreview(HF_TOKEN_KEY) }.getOrNull()
                     val mode = AiControlMode.fromId(s.aiControlModeId)
+                    val chain = FallbackChainCodec.decode(s.aiFallbackChainJson)
                     _uiState.update {
                         it.copy(
                             settings = s,
@@ -278,6 +288,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             hfTokenMasked = hfMask,
                             aiControlMode = mode,
                             aiAutoApplyQuickActions = mode == AiControlMode.AUTOMATIC,
+                            fallbackChain = chain,
                         )
                     }
                 }
@@ -345,6 +356,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
                 runCatching { settingsStore.setLastProjectId(project.id) }
                 applyProjectToEngine(project, reloadKit = true)
+                restoreCustomPadSamplesFromLibrary(project.pads)
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -378,6 +390,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         audioEngine.updateMixer(project.mixerChannels)
         audioEngine.updateFxRack(project.fxRack)
         project.activePattern?.let { audioEngine.updatePattern(it) }
+    }
+
+    private fun restoreCustomPadSamplesFromLibrary(pads: List<PadParams>) {
+        val customized = pads.filter { it.customSampleId != null }
+        if (customized.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val samples = sampleLibrary.samples.first()
+            customized.forEach { pad ->
+                val sampleId = pad.customSampleId ?: return@forEach
+                val item = samples.firstOrNull { it.id == sampleId }
+                if (item != null) {
+                    runCatching {
+                        val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                        audioEngine.setCustomPadSample(pad.padIndex, pcm)
+                    }
+                }
+            }
+        }
     }
 
     private fun commitProjectChange(
@@ -628,7 +658,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val updatedPads = defaults.mapIndexed { idx, def ->
             val prev = currentPads.getOrNull(idx)
             if (prev != null) {
-                prev.copy(name = def.name, shortName = def.shortName)
+                if (prev.customSampleId != null) {
+                    prev
+                } else {
+                    prev.copy(name = def.name, shortName = def.shortName)
+                }
             } else {
                 def
             }
@@ -925,6 +959,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             _uiState.update { it.copy(pendingAiPlan = null, lastAppliedAiPlan = null) }
             applyProjectToEngine(loaded, reloadKit = true)
+            restoreCustomPadSamplesFromLibrary(loaded.pads)
             _messages.tryEmit("Projet « ${loaded.name} » chargé")
         }
     }
@@ -1407,7 +1442,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 commitProjectChange("Sample ${item.name} -> Pad ${padIndex + 1}") { proj ->
                     proj.copy(
                         pads = proj.pads.map { p ->
-                            if (p.padIndex == padIndex) p.copy(name = item.name.take(18), shortName = shortName) else p
+                            if (p.padIndex == padIndex) {
+                                p.copy(
+                                    name = item.name.take(18),
+                                    shortName = shortName,
+                                    customSampleId = item.id,
+                                )
+                            } else p
                         },
                     )
                 }
@@ -1477,6 +1518,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 p.copy(
                                     name = "${item.name.take(10)} #${rel + 1}",
                                     shortName = "SL${rel + 1}",
+                                    customSampleId = item.id,
                                 )
                             } else p
                         },
@@ -1494,8 +1536,53 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteLibrarySample(item: SampleItem) {
         viewModelScope.launch(Dispatchers.IO) {
             sampleLibrary.deleteSample(item)
+            val proj = _uiState.value.project
+            val affectedPads = proj.pads.filter { it.customSampleId == item.id }
+            if (affectedPads.isNotEmpty()) {
+                val kitType = proj.kitType
+                val defs = defaultPadsForKit(kitType)
+                affectedPads.forEach { audioEngine.clearCustomPadSample(it.padIndex) }
+                withContext(Dispatchers.Main) {
+                    commitProjectChange("Reset pads (${affectedPads.size}) après suppression", recordUndo = false) { p ->
+                        p.copy(
+                            pads = p.pads.map { pad ->
+                                if (pad.customSampleId == item.id) {
+                                    val d = defs.getOrNull(pad.padIndex)
+                                    pad.copy(
+                                        name = d?.name ?: "Pad ${pad.padIndex + 1}",
+                                        shortName = d?.shortName ?: "P${pad.padIndex + 1}",
+                                        customSampleId = null,
+                                    )
+                                } else pad
+                            },
+                        )
+                    }
+                }
+            }
             _messages.tryEmit("Sample « ${item.name} » supprimé.")
         }
+    }
+
+    fun clearPadCustomSample(padIndex: Int) {
+        if (padIndex !in 0 until com.example.sequencer.TOTAL_PADS) return
+        audioEngine.clearCustomPadSample(padIndex)
+        val kitType = _uiState.value.project.kitType
+        val defaultPads = defaultPadsForKit(kitType)
+        val def = defaultPads.getOrNull(padIndex)
+        commitProjectChange("Réinitialiser pad ${padIndex + 1}") { proj ->
+            proj.copy(
+                pads = proj.pads.map { p ->
+                    if (p.padIndex == padIndex) {
+                        p.copy(
+                            name = def?.name ?: "Pad ${padIndex + 1}",
+                            shortName = def?.shortName ?: "P${padIndex + 1}",
+                            customSampleId = null,
+                        )
+                    } else p
+                },
+            )
+        }
+        _messages.tryEmit("Pad ${padIndex + 1} réinitialisé au son du kit.")
     }
 
     fun showToastMessage(msg: String) {
@@ -1506,6 +1593,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun currentAiConfig(): AiProviderConfig {
         val s = _uiState.value.settings
+        val chain = FallbackChainCodec.decode(s.aiFallbackChainJson)
         return AiProviderConfig(
             provider = AiProviderType.fromId(s.aiProviderId),
             endpointUrl = s.aiEndpointUrl,
@@ -1518,6 +1606,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             ),
             microScoreMode = _uiState.value.microScoreMode,
             controlMode = _uiState.value.aiControlMode,
+            authType = AiAuthType.fromId(s.aiAuthTypeId),
+            customHeadersJson = s.aiCustomHeadersJson,
+            temperature = s.aiTemperature,
+            maxTokens = s.aiMaxTokens,
+            useJsonResponseFormat = s.aiUseJsonFormat,
+            fallbackChain = chain,
         )
     }
 
@@ -2215,6 +2309,189 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _messages.tryEmit("Clé API supprimée du Keystore.")
     }
 
+    fun testCloudEndpoint(
+        provider: AiProviderType,
+        endpointUrl: String,
+        modelId: String,
+        draftApiKey: String,
+        authType: AiAuthType,
+        customHeadersJson: String,
+    ) {
+        if (_uiState.value.isTestingCloudEndpoint) return
+        val effectiveKey = draftApiKey.trim().ifBlank {
+            runCatching { apiKeyVault.loadKey(provider.id) }.getOrNull().orEmpty()
+        }
+        _uiState.update { it.copy(isTestingCloudEndpoint = true, lastCloudTestResult = null) }
+        viewModelScope.launch {
+            val res = CloudModelDiscovery.testConnection(
+                rawEndpoint = endpointUrl,
+                provider = provider,
+                modelId = modelId.ifBlank { "default" },
+                apiKey = effectiveKey.ifBlank { null },
+                authType = authType,
+                customHeadersRaw = customHeadersJson,
+            )
+            _uiState.update { it.copy(isTestingCloudEndpoint = false, lastCloudTestResult = res) }
+            val toast = if (res.ok) {
+                "Test HTTPS réussi (${res.statusCode}) — Latence ${res.latencyMs} ms"
+            } else {
+                "Échec test (${res.statusCode}) : ${res.message.take(100)}"
+            }
+            _messages.tryEmit(toast)
+        }
+    }
+
+    fun updateAdvancedAiOptions(
+        authType: AiAuthType,
+        customHeadersJson: String,
+        temperature: Float,
+        maxTokens: Int,
+        useJsonFormat: Boolean,
+    ) {
+        viewModelScope.launch {
+            settingsStore.setAiAdvancedOptions(
+                authTypeId = authType.id,
+                customHeadersJson = customHeadersJson,
+                temperature = temperature,
+                maxTokens = maxTokens,
+                useJsonFormat = useJsonFormat,
+            )
+            _messages.tryEmit("Options avancées IA enregistrées (${authType.label}, T=$temperature).")
+        }
+    }
+
+    fun addFallbackNode(node: AiFallbackNode) {
+        val current = _uiState.value.fallbackChain
+        val updated = current + node
+        saveFallbackChainInternal(updated, "Étape « ${node.label} » ajoutée à la chaîne de secours.")
+    }
+
+    fun updateFallbackNode(node: AiFallbackNode) {
+        val current = _uiState.value.fallbackChain
+        val updated = current.map { if (it.id == node.id) node else it }
+        saveFallbackChainInternal(updated, "Étape « ${node.label} » mise à jour.")
+    }
+
+    fun removeFallbackNode(nodeId: String) {
+        val current = _uiState.value.fallbackChain
+        val target = current.firstOrNull { it.id == nodeId }
+        val updated = current.filterNot { it.id == nodeId }
+        apiKeyVault.deleteKey("fallback_node_$nodeId")
+        saveFallbackChainInternal(updated, "Étape « ${target?.label ?: nodeId} » retirée.")
+    }
+
+    fun moveFallbackNode(nodeId: String, moveUp: Boolean) {
+        val list = _uiState.value.fallbackChain.toMutableList()
+        val idx = list.indexOfFirst { it.id == nodeId }
+        if (idx < 0) return
+        val targetIdx = if (moveUp) idx - 1 else idx + 1
+        if (targetIdx !in list.indices) return
+        val item = list.removeAt(idx)
+        list.add(targetIdx, item)
+        saveFallbackChainInternal(list, "Ordre du fallback mis à jour.")
+    }
+
+    fun toggleFallbackNodeEnabled(nodeId: String) {
+        val current = _uiState.value.fallbackChain
+        val updated = current.map { if (it.id == nodeId) it.copy(enabled = !it.enabled) else it }
+        saveFallbackChainInternal(updated, null)
+    }
+
+    fun saveFallbackNodeApiKey(nodeId: String, rawKey: String) {
+        try {
+            val vaultKey = "fallback_node_$nodeId"
+            apiKeyVault.saveKey(vaultKey, rawKey)
+            val current = _uiState.value.fallbackChain
+            val updated = current.map { if (it.id == nodeId) it.copy(apiKeyAlias = vaultKey) else it }
+            saveFallbackChainInternal(updated, "Clé de l'étape chiffrée dans Android Keystore.")
+        } catch (_: Throwable) {
+            _messages.tryEmit("Erreur Keystore lors de la sauvegarde de la clé du nœud.")
+        }
+    }
+
+    fun deleteFallbackNodeApiKey(nodeId: String) {
+        val vaultKey = "fallback_node_$nodeId"
+        apiKeyVault.deleteKey(vaultKey)
+        val current = _uiState.value.fallbackChain
+        val updated = current.map { if (it.id == nodeId) it.copy(apiKeyAlias = null) else it }
+        saveFallbackChainInternal(updated, "Clé de l'étape supprimée du Keystore.")
+    }
+
+    fun addPresetToFallbackChain(preset: CloudEndpointPreset) {
+        val newNode = AiFallbackNode(
+            id = UUID.randomUUID().toString(),
+            label = preset.label,
+            provider = preset.provider,
+            endpointUrl = preset.endpoint,
+            modelId = preset.defaultModel,
+            enabled = true,
+            authType = preset.authType,
+        )
+        addFallbackNode(newNode)
+    }
+
+    private fun saveFallbackChainInternal(list: List<AiFallbackNode>, toast: String?) {
+        viewModelScope.launch {
+            settingsStore.setAiFallbackChain(list)
+            _uiState.update { it.copy(fallbackChain = list) }
+            if (toast != null) _messages.tryEmit(toast)
+        }
+    }
+
+    fun updateLibrarySampleMetadata(
+        item: SampleItem,
+        newName: String,
+        newCategory: SampleCategory,
+        newTags: List<String>,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val updated = item.copy(
+                    name = newName.trim().ifBlank { item.name }.take(80),
+                    category = newCategory,
+                    tags = newTags.joinToString(", ").take(120),
+                )
+                sampleLibrary.updateSample(updated)
+                _messages.tryEmit("Métadonnées de « ${updated.name} » mises à jour.")
+            } catch (e: Throwable) {
+                _messages.tryEmit(e.message ?: "Erreur lors de la mise à jour.")
+            }
+        }
+    }
+
+    fun previewTrimmedSample(
+        item: SampleItem,
+        startFrac: Float,
+        endFrac: Float,
+        normalize: Boolean,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                var pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                pcm = AudioSampleProcessor.trimNormalized(pcm, startFrac, endFrac)
+                if (normalize) pcm = AudioSampleProcessor.normalizePeak(pcm)
+                audioEngine.previewSample(pcm)
+            } catch (e: Throwable) {
+                _messages.tryEmit(e.message ?: "Impossible de pré-écouter la découpe.")
+            }
+        }
+    }
+
+    fun loadWaveformPreview(item: SampleItem) {
+        if (_uiState.value.waveformPreviews.containsKey(item.id)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                val waveform = AudioSampleProcessor.computeWaveformPreview(pcm, bins = 48)
+                _uiState.update { st ->
+                    st.copy(waveformPreviews = st.waveformPreviews + (item.id to waveform))
+                }
+            } catch (_: Throwable) {
+                // Ignore waveform decoding error
+            }
+        }
+    }
+
     // ---- Phase 6 : Créer (12 styles), Variation & Scène Live ----
 
     fun applyStyleTemplate(style: StyleTemplate, autoPlay: Boolean) {
@@ -2376,6 +2653,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isExporting = true, exportProgress = 0f, lastExportSummary = null) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
+                val customPadSamples = audioEngine.getCustomPadSamplesSnapshot()
                 app.contentResolver.openOutputStream(uri)?.use { out ->
                     WavEncoder.renderProjectToWav(
                         project = snapshot,
@@ -2385,6 +2663,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         stem = stem,
                         scope = scope,
                         repeatCount = repeatCount,
+                        customPadSamples = customPadSamples,
                         onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p) } },
                     )
                 } ?: error("Impossible d'ouvrir le fichier de destination.")
@@ -2506,6 +2785,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         syncUndoStateLocked(imported)
                     }
                     applyProjectToEngine(imported, reloadKit = true)
+                    restoreCustomPadSamplesFromLibrary(imported.pads)
                     val summary = "Projet « ${imported.name} » importé (${imported.bpm} BPM, ${imported.patterns.size} pattern(s))."
                     _uiState.update {
                         it.copy(

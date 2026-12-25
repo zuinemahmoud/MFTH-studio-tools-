@@ -356,7 +356,11 @@ object AiActionValidator {
                     current.copy(
                         pads = current.pads.map { p ->
                             if (p.padIndex == action.padIndex) {
-                                p.copy(name = action.sampleName.take(18), shortName = shortName)
+                                p.copy(
+                                    name = action.sampleName.take(18),
+                                    shortName = shortName,
+                                    customSampleId = action.sampleId,
+                                )
                             } else p
                         },
                     )

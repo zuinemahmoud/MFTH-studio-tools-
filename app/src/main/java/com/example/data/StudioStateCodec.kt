@@ -39,6 +39,7 @@ data class StudioBundle(
     val macros: List<MacroSlot> = defaultMacros(),
     val automationPoints: List<AutomationPoint> = emptyList(),
     val liveScenes: List<com.example.live.LiveScene> = com.example.live.defaultLiveScenes(),
+    val padSampleIds: Map<Int, String> = emptyMap(),
 )
 
 /**
@@ -131,6 +132,15 @@ object StudioStateCodec {
             )
         }
         root.put("scenes", scArr)
+
+        val padSamplesObj = JSONObject()
+        project.pads.forEach { p ->
+            p.customSampleId?.let { id ->
+                if (id.isNotBlank()) padSamplesObj.put(p.padIndex.toString(), id)
+            }
+        }
+        root.put("padSamples", padSamplesObj)
+
         return root.toString()
     }
 
@@ -230,7 +240,21 @@ object StudioStateCodec {
                 }
             }?.takeIf { it.isNotEmpty() } ?: com.example.live.defaultLiveScenes()
 
-            StudioBundle(bassParams, bassPattern, synthParams, synthPattern, mixer, fxRack, macros, autos, scenes)
+            val padSamples = root.optJSONObject("padSamples")?.let { pObj ->
+                val keys = pObj.keys()
+                buildMap {
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val padIdx = k.toIntOrNull()
+                        val sampleId = pObj.optString(k).trim()
+                        if (padIdx != null && sampleId.isNotEmpty()) {
+                            put(padIdx, sampleId)
+                        }
+                    }
+                }
+            } ?: emptyMap()
+
+            StudioBundle(bassParams, bassPattern, synthParams, synthPattern, mixer, fxRack, macros, autos, scenes, padSamples)
         } catch (_: Exception) {
             StudioBundle()
         }

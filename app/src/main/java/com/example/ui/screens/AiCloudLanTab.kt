@@ -45,8 +45,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Slider
+import com.example.ai.AiAuthType
+import com.example.ai.AiFallbackNode
 import com.example.ai.AiProviderConfig
 import com.example.ai.AiProviderType
+import com.example.ai.CloudConnectionTestResult
+import com.example.ai.CloudEndpointPreset
 import com.example.ai.CloudModelDiscovery
 import com.example.ai.DiscoveredCloudModel
 import com.example.ai.LanProbeResult
@@ -74,6 +79,19 @@ fun LazyListScope.aiCloudLanItems(
     onDeleteHfToken: () -> Unit,
     onProbeLan: (LocalServerProtocol, String) -> Unit,
     onSaveLanConfig: (LocalServerProtocol, String, String, Boolean) -> Unit,
+    fallbackChain: List<AiFallbackNode> = emptyList(),
+    isTestingCloudEndpoint: Boolean = false,
+    lastCloudTestResult: CloudConnectionTestResult? = null,
+    onTestCloudEndpoint: (AiProviderType, String, String, String, AiAuthType, String) -> Unit = { _, _, _, _, _, _ -> },
+    onSaveAdvancedOptions: (AiAuthType, String, Float, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onAddFallbackNode: (AiFallbackNode) -> Unit = {},
+    onUpdateFallbackNode: (AiFallbackNode) -> Unit = {},
+    onRemoveFallbackNode: (String) -> Unit = {},
+    onMoveFallbackNode: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleFallbackNodeEnabled: (String) -> Unit = {},
+    onSaveFallbackNodeApiKey: (String, String) -> Unit = { _, _ -> },
+    onDeleteFallbackNodeApiKey: (String) -> Unit = {},
+    onAddPresetToFallbackChain: (CloudEndpointPreset) -> Unit = {},
 ) {
     // 1. Sélecteur unifié de la source IA + API Custom avec découverte & filtre gratuit
     item(key = "cloud_provider_card") {
@@ -87,6 +105,13 @@ fun LazyListScope.aiCloudLanItems(
         var autoFallback by remember(config.autoFallback) { mutableStateOf(config.autoFallback) }
         var apiKeyDraft by remember { mutableStateOf("") }
         var modelFilterQuery by remember { mutableStateOf("") }
+
+        var showAdvanced by remember { mutableStateOf(false) }
+        var authType by remember(config.authType) { mutableStateOf(config.authType) }
+        var customHeaders by remember(config.customHeadersJson) { mutableStateOf(config.customHeadersJson) }
+        var temperature by remember(config.temperature) { mutableStateOf(config.temperature) }
+        var maxTokens by remember(config.maxTokens) { mutableStateOf(config.maxTokens) }
+        var useJsonFormat by remember(config.useJsonResponseFormat) { mutableStateOf(config.useJsonResponseFormat) }
 
         Surface(
             color = tokens.surfaceElevated,
@@ -300,6 +325,113 @@ fun LazyListScope.aiCloudLanItems(
                             Text("Supprimer la clé ($maskedKey)", color = tokens.accentDanger)
                         }
                     }
+
+                    // Options avancées OpenAI & Custom
+                    OutlinedButton(
+                        onClick = { showAdvanced = !showAdvanced },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (showAdvanced) "Masquer options avancées (Auth, Headers, T°)" else "Options avancées OpenAI (Auth, Headers, T°)")
+                    }
+
+                    if (showAdvanced) {
+                        Surface(
+                            color = tokens.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, tokens.border, RoundedCornerShape(10.dp)),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("En-tête d'authentification :", style = MaterialTheme.typography.labelSmall)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    AiAuthType.entries.forEach { at ->
+                                        FilterChip(
+                                            selected = authType == at,
+                                            onClick = { authType = at },
+                                            label = { Text(at.label) },
+                                        )
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = customHeaders,
+                                    onValueChange = { customHeaders = it },
+                                    label = { Text("En-têtes HTTP (JSON ou Clé: Valeur)") },
+                                    placeholder = { Text("{\"HTTP-Referer\": \"https://pulseforge.studio\"}") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Température créative", style = MaterialTheme.typography.labelSmall)
+                                        Text(String.format(java.util.Locale.US, "%.2f", temperature), style = MaterialTheme.typography.labelSmall, color = tokens.accentPrimary)
+                                    }
+                                    Slider(
+                                        value = temperature,
+                                        onValueChange = { temperature = it },
+                                        valueRange = 0.0f..1.5f,
+                                    )
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Tokens maximum", style = MaterialTheme.typography.labelSmall)
+                                        Text("$maxTokens", style = MaterialTheme.typography.labelSmall, color = tokens.accentPrimary)
+                                    }
+                                    Slider(
+                                        value = maxTokens.toFloat(),
+                                        onValueChange = { maxTokens = it.toInt() },
+                                        valueRange = 256f..4096f,
+                                        steps = 15,
+                                    )
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Mode JSON strict (response_format)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                        Text("Compatible OpenAI/Groq/OpenRouter. Rebascule automatiquement si non supporté.", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                                    }
+                                    Switch(checked = useJsonFormat, onCheckedChange = { useJsonFormat = it })
+                                }
+                            }
+                        }
+                    }
+
+                    // Bouton Test de connexion HTTPS direct
+                    OutlinedButton(
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            keyboard?.hide()
+                            onTestCloudEndpoint(provider, endpoint, modelId, apiKeyDraft, authType, customHeaders)
+                        },
+                        enabled = !isTestingCloudEndpoint && endpoint.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().testTag("ai_test_cloud_connection_button"),
+                    ) {
+                        Text(if (isTestingCloudEndpoint) "Test en cours…" else "Tester la connexion HTTPS")
+                    }
+
+                    if (lastCloudTestResult != null) {
+                        Text(
+                            text = if (lastCloudTestResult.ok) {
+                                "Connexion établie (${lastCloudTestResult.statusCode}) · Latence : ${lastCloudTestResult.latencyMs} ms"
+                            } else {
+                                "Erreur (${lastCloudTestResult.statusCode}) : ${lastCloudTestResult.message}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (lastCloudTestResult.ok) tokens.accentSuccess else tokens.accentDanger,
+                        )
+                    }
                 }
 
                 Row(
@@ -323,6 +455,7 @@ fun LazyListScope.aiCloudLanItems(
                         focusManager.clearFocus(force = true)
                         keyboard?.hide()
                         onSaveConfig(provider, endpoint, modelId, autoFallback)
+                        onSaveAdvancedOptions(authType, customHeaders, temperature, maxTokens, useJsonFormat)
                         if (provider in setOf(AiProviderType.GEMINI_COMPAT, AiProviderType.OPENAI_COMPAT) && apiKeyDraft.isNotBlank()) {
                             onSaveApiKey(provider, apiKeyDraft)
                             apiKeyDraft = ""
@@ -335,6 +468,33 @@ fun LazyListScope.aiCloudLanItems(
                 }
             }
         }
+    }
+
+    // Chaîne de relais personnalisée & dynamique
+    item(key = "ai_fallback_chain_card") {
+        AiFallbackChainCard(
+            fallbackChain = fallbackChain,
+            onAddNode = onAddFallbackNode,
+            onUpdateNode = onUpdateFallbackNode,
+            onRemoveNode = onRemoveFallbackNode,
+            onMoveNode = onMoveFallbackNode,
+            onToggleNodeEnabled = onToggleFallbackNodeEnabled,
+            onSaveNodeApiKey = onSaveFallbackNodeApiKey,
+            onDeleteNodeApiKey = onDeleteFallbackNodeApiKey,
+            onAddPreset = onAddPresetToFallbackChain,
+            onTestNode = { node, key ->
+                onTestCloudEndpoint(
+                    node.provider,
+                    node.endpointUrl,
+                    node.modelId,
+                    key,
+                    node.authType,
+                    node.customHeadersJson,
+                )
+            },
+            isTesting = isTestingCloudEndpoint,
+            testResult = lastCloudTestResult,
+        )
     }
 
     // 2. Coffre-fort Jeton Hugging Face (optionnel pour dépôts restreints ex. Gemma 3 / Llama 3.2)

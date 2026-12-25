@@ -61,7 +61,7 @@ class BassSynthDsp(private val sampleRate: Int) {
         drive = p.drive.coerceIn(0f, 1f)
         glideMs = p.glideMs.coerceIn(0f, 400f)
         legato = p.legato
-        ampAttackMs = p.ampAttackMs.coerceIn(1f, 300f)
+        ampAttackMs = p.ampAttackMs.coerceIn(2f, 300f)
         ampDecayMs = p.ampDecayMs.coerceIn(20f, 2000f)
         ampSustain = p.ampSustain.coerceIn(0f, 1f)
         ampReleaseMs = p.ampReleaseMs.coerceIn(10f, 1500f)
@@ -87,12 +87,12 @@ class BassSynthDsp(private val sampleRate: Int) {
         if (!shouldLegato) {
             currentFreq = freq
             ampStage = 1
-            filtEnv = if (accent) 1.35f else 1.0f
+            filtEnv = if (accent) 1.32f else 1.0f
         } else if (ampStage == 0 || ampStage == 4) {
             ampStage = 1
-            filtEnv = if (accent) 1.25f else 0.9f
+            filtEnv = if (accent) 1.22f else 0.9f
         }
-        accentLevel = if (accent) 0.35f else 0f
+        accentLevel = if (accent) 0.30f else 0f
         gateOpen = true
         gateSamplesLeft = gateSamples.coerceAtLeast(0L)
     }
@@ -111,6 +111,21 @@ class BassSynthDsp(private val sampleRate: Int) {
         filtEnv = 0f
         lp = 0f
         bp = 0f
+    }
+
+    private fun polyBlep(t: Double, dt: Double): Double {
+        if (dt <= 0.0) return 0.0
+        return when {
+            t < dt -> {
+                val x = t / dt
+                x + x - x * x - 1.0
+            }
+            t > 1.0 - dt -> {
+                val x = (t - 1.0) / dt
+                x * x + x + x + 1.0
+            }
+            else -> 0.0
+        }
     }
 
     /** Retourne un échantillon mono float32 (aucune allocation). */
@@ -138,48 +153,57 @@ class BassSynthDsp(private val sampleRate: Int) {
         if (lfoPhase >= 1.0) lfoPhase -= 1.0
         val lfo = sin(lfoPhase * 2.0 * PI).toFloat()
 
-        // Oscillateur principal + sub octave
-        phase += currentFreq.toDouble() / sampleRate
+        // Oscillateur principal (PolyBLEP anti-aliasing) + sub octave
+        val dt = (currentFreq.toDouble() / sampleRate).coerceIn(1e-5, 0.45)
+        phase += dt
         if (phase >= 1.0) phase -= 1.0
-        subPhase += (currentFreq * 0.5).toDouble() / sampleRate
+        subPhase += (currentFreq * 0.5) / sampleRate
         if (subPhase >= 1.0) subPhase -= 1.0
 
         val mainOsc = when (wave) {
-            WaveType.SAW -> (phase * 2.0 - 1.0).toFloat()
-            WaveType.SQUARE -> if (phase < 0.5) 0.85f else -0.85f
+            WaveType.SAW -> (phase * 2.0 - 1.0 - polyBlep(phase, dt)).toFloat()
+            WaveType.SQUARE -> {
+                var sq = if (phase < 0.5) 1.0 else -1.0
+                sq += polyBlep(phase, dt)
+                sq -= polyBlep((phase + 0.5) % 1.0, dt)
+                (sq * 0.84).toFloat()
+            }
             WaveType.TRIANGLE -> (1.0 - 4.0 * abs(phase - 0.5)).toFloat()
             WaveType.SINE -> sin(phase * 2.0 * PI).toFloat()
-            WaveType.SUB -> (sin(phase * 2.0 * PI) * 0.6 + sin(subPhase * 2.0 * PI) * 0.6).toFloat()
+            WaveType.SUB -> (sin(phase * 2.0 * PI) * 0.58 + sin(subPhase * 2.0 * PI) * 0.58).toFloat()
         }
         val subOsc = sin(subPhase * 2.0 * PI).toFloat() * subLevel
-        var s = (mainOsc * 0.72f + subOsc * 0.55f) * (1f + accentLevel)
+        var s = (mainOsc * 0.68f + subOsc * 0.52f) * (1f + accentLevel)
 
         // Drive doux
         if (drive > 0.01f) {
-            s = tanh((s * (1f + drive * 3.8f)).toDouble()).toFloat()
+            s = tanh((s * (1f + drive * 3.4f)).toDouble()).toFloat()
         }
 
         // Enveloppe filtre
         val filtCoeff = exp(-5.0 / ((filterDecayMs / 1000.0) * sampleRate)).toFloat()
         filtEnv *= filtCoeff
 
-        // Filtre SVF passe-bas résonant
-        val modCutoff = (cutoffHz * (1f + filtEnv * filterEnvAmount * 3.8f + lfo * lfoAmount * 0.85f))
+        // Filtre SVF passe-bas résonant suréchantillonné 2x (zéro instabilité / zéro sifflement)
+        val modCutoff = (cutoffHz * (1f + filtEnv * filterEnvAmount * 3.5f + lfo * lfoAmount * 0.80f))
             .coerceIn(60f, sampleRate * 0.42f)
-        val f = (2.0 * sin(PI * modCutoff / sampleRate)).toFloat().coerceIn(0.01f, 1.35f)
-        val q = (1f - resonance * 0.88f).coerceIn(0.11f, 1f)
-        val hp = s - lp - q * bp
-        bp += f * hp
-        lp += f * bp
-        if (lp.isNaN() || bp.isNaN()) {
+        val f = sin(PI * modCutoff / sampleRate).toFloat().coerceIn(0.005f, 0.72f)
+        val q = (1f - resonance * 0.82f).coerceIn(0.22f, 1f)
+        for (step in 0 until 2) {
+            val hp = s - lp - q * bp
+            bp = (bp + f * hp).coerceIn(-3f, 3f)
+            lp = (lp + f * bp).coerceIn(-3f, 3f)
+        }
+        if (!lp.isFinite() || !bp.isFinite()) {
             lp = 0f
             bp = 0f
         }
 
         // Enveloppe ampli ADSR
+        val safeAttackMs = ampAttackMs.coerceAtLeast(2f)
         when (ampStage) {
             1 -> {
-                ampEnv += 1000f / (ampAttackMs * sampleRate)
+                ampEnv += 1000f / (safeAttackMs * sampleRate)
                 if (ampEnv >= 1f) {
                     ampEnv = 1f
                     ampStage = 2
@@ -206,6 +230,6 @@ class BassSynthDsp(private val sampleRate: Int) {
             }
         }
 
-        return tanh((lp * ampEnv * volume).toDouble()).toFloat()
+        return tanh((lp * ampEnv * volume * 0.90f).toDouble()).toFloat()
     }
 }

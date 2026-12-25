@@ -130,6 +130,7 @@ data class PadParams(
     val sendB: Float = 0f,   // Salle (réverb courte)
     val muted: Boolean = false,
     val solo: Boolean = false,
+    val customSampleId: String? = null,
 ) {
     /** Décalage total de hauteur en cents (demi-tons * 100 + cents fins). */
     val totalPitchCents: Float get() = pitchSemitones * 100f + pitchCents

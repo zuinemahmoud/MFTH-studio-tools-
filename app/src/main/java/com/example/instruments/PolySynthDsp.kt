@@ -86,11 +86,11 @@ class PolySynthDsp(private val sampleRate: Int) {
         filterMode = p.filterMode
         cutoffHz = p.cutoffHz.coerceIn(80f, 16000f)
         resonance = p.resonance.coerceIn(0f, 0.9f)
-        env1A = p.env1AttackMs.coerceIn(1f, 2000f)
+        env1A = p.env1AttackMs.coerceIn(3f, 2000f)
         env1D = p.env1DecayMs.coerceIn(20f, 2500f)
         env1S = p.env1Sustain.coerceIn(0f, 1f)
         env1R = p.env1ReleaseMs.coerceIn(20f, 3000f)
-        env2A = p.env2AttackMs.coerceIn(1f, 2000f)
+        env2A = p.env2AttackMs.coerceIn(3f, 2000f)
         env2D = p.env2DecayMs.coerceIn(20f, 2500f)
         env2S = p.env2Sustain.coerceIn(0f, 1f)
         env2R = p.env2ReleaseMs.coerceIn(20f, 3000f)
@@ -114,8 +114,9 @@ class PolySynthDsp(private val sampleRate: Int) {
     }
 
     fun noteOn(midiNote: Int, centsOffset: Float, velocity: Float, gateSamples: Long = 0L) {
-        // Réutilise une voix inactive ou vole la plus faible/ancienne
+        // Réutilise une voix inactive ou la même note, sinon vole la plus faible/ancienne proprement
         var chosen = voices.firstOrNull { !it.active }
+        val stealing = chosen == null
         if (chosen == null) {
             chosen = voices.minByOrNull { it.env1 * 10f + (it.age.toFloat() / (voiceAge + 1f)) } ?: voices[0]
         }
@@ -129,8 +130,15 @@ class PolySynthDsp(private val sampleRate: Int) {
         chosen.age = ++voiceAge
         chosen.env1Stage = 1
         chosen.env2Stage = 1
-        chosen.lp = 0f
-        chosen.bp = 0f
+        if (stealing) {
+            // Repart depuis zéro en douceur pour éviter un saut brutal sur l'attaque
+            chosen.env1 *= 0.25f
+        } else {
+            chosen.env1 = 0f
+            chosen.env2 = 0f
+            chosen.lp = 0f
+            chosen.bp = 0f
+        }
     }
 
     fun noteOff(midiNote: Int) {
@@ -175,9 +183,29 @@ class PolySynthDsp(private val sampleRate: Int) {
         return (v.toFloat() / 8388608f) - 1f
     }
 
-    private fun oscSample(wave: WaveType, phase: Double): Float = when (wave) {
-        WaveType.SAW -> (phase * 2.0 - 1.0).toFloat()
-        WaveType.SQUARE -> if (phase < 0.5) 0.8f else -0.8f
+    private fun polyBlep(t: Double, dt: Double): Double {
+        if (dt <= 0.0) return 0.0
+        return when {
+            t < dt -> {
+                val x = t / dt
+                x + x - x * x - 1.0
+            }
+            t > 1.0 - dt -> {
+                val x = (t - 1.0) / dt
+                x * x + x + x + 1.0
+            }
+            else -> 0.0
+        }
+    }
+
+    private fun oscSample(wave: WaveType, phase: Double, dt: Double): Float = when (wave) {
+        WaveType.SAW -> (phase * 2.0 - 1.0 - polyBlep(phase, dt)).toFloat()
+        WaveType.SQUARE -> {
+            var sq = if (phase < 0.5) 1.0 else -1.0
+            sq += polyBlep(phase, dt)
+            sq -= polyBlep((phase + 0.5) % 1.0, dt)
+            (sq * 0.80).toFloat()
+        }
         WaveType.TRIANGLE -> (1.0 - 4.0 * abs(phase - 0.5)).toFloat()
         WaveType.SINE, WaveType.SUB -> sin(phase * 2.0 * PI).toFloat()
     }
@@ -218,7 +246,7 @@ class PolySynthDsp(private val sampleRate: Int) {
             v.env2 = stepAdsr(v.env2, v.env2Stage, env2A, env2D, env2S, env2R) { v.env2Stage = it }
 
             // Évalue matrice de modulation
-            var cutMod = v.env2 * env2FilterAmt * 2.6f
+            var cutMod = v.env2 * env2FilterAmt * 2.4f
             var pitchModCents = 0f
             var ampMod = 1f
             var detuneMod = 0f
@@ -233,7 +261,7 @@ class PolySynthDsp(private val sampleRate: Int) {
                 val weighted = srcVal * modAmt[m]
                 when (modDst[m]) {
                     ModDest.NONE -> Unit
-                    ModDest.CUTOFF -> cutMod += weighted * 2.5f
+                    ModDest.CUTOFF -> cutMod += weighted * 2.4f
                     ModDest.PITCH -> pitchModCents += weighted * 200f
                     ModDest.AMP -> ampMod += weighted * 0.45f
                     ModDest.DETUNE -> detuneMod += weighted * 30f
@@ -243,52 +271,58 @@ class PolySynthDsp(private val sampleRate: Int) {
             val pitchFactor = 2.0.pow(pitchModCents / 1200.0).toFloat()
             val effFreq = (v.baseFreq * pitchFactor).coerceIn(28f, 6000f)
 
-            // Oscillateur 1 avec unisson
+            // Oscillateur 1 avec unisson (PolyBLEP)
             var o1 = 0f
             val effDetune = (detuneCents + detuneMod).coerceIn(0f, 80f)
             for (u in 0 until uni) {
                 val offsetCents = if (uni == 1) 0f else ((u - (uni - 1) * 0.5f) * effDetune)
                 val uFreq = effFreq * 2.0.pow(offsetCents / 1200.0).toFloat()
-                v.phase1[u] += uFreq.toDouble() / sampleRate
+                val dt1 = (uFreq.toDouble() / sampleRate).coerceIn(1e-5, 0.45)
+                v.phase1[u] += dt1
                 if (v.phase1[u] >= 1.0) v.phase1[u] -= 1.0
-                o1 += oscSample(osc1Wave, v.phase1[u])
+                o1 += oscSample(osc1Wave, v.phase1[u], dt1)
             }
             o1 /= uni
 
-            // Oscillateur 2
-            v.phase2 += (effFreq * osc2Ratio).toDouble() / sampleRate
+            // Oscillateur 2 (PolyBLEP)
+            val dt2 = ((effFreq * osc2Ratio).toDouble() / sampleRate).coerceIn(1e-5, 0.45)
+            v.phase2 += dt2
             if (v.phase2 >= 1.0) v.phase2 -= 1.0
-            val o2 = oscSample(osc2Wave, v.phase2)
+            val o2 = oscSample(osc2Wave, v.phase2, dt2)
 
             // Sub + Bruit
-            v.subPhase += (effFreq * 0.5).toDouble() / sampleRate
+            v.subPhase += (effFreq * 0.5) / sampleRate
             if (v.subPhase >= 1.0) v.subPhase -= 1.0
             val sub = sin(v.subPhase * 2.0 * PI).toFloat() * subLevel
             val nz = if (noiseLevel > 0.005f) nextNoise() * noiseLevel else 0f
 
-            val raw = (o1 * (1f - oscMix) + o2 * oscMix) * 0.65f + sub * 0.35f + nz
+            val raw = (o1 * (1f - oscMix) + o2 * oscMix) * 0.62f + sub * 0.32f + nz
 
-            // Filtre SVF LP / HP / BP
+            // Filtre SVF LP / HP / BP suréchantillonné 2x
             val modCutoff = (cutoffHz * (1f + cutMod)).coerceIn(80f, sampleRate * 0.43f)
-            val f = (2.0 * sin(PI * modCutoff / sampleRate)).toFloat().coerceIn(0.01f, 1.35f)
-            val q = (1f - resonance * 0.86f).coerceIn(0.14f, 1f)
-            val hp = raw - v.lp - q * v.bp
-            v.bp += f * hp
-            v.lp += f * v.bp
-            if (v.lp.isNaN() || v.bp.isNaN()) {
+            val f = sin(PI * modCutoff / sampleRate).toFloat().coerceIn(0.005f, 0.72f)
+            val q = (1f - resonance * 0.82f).coerceIn(0.22f, 1f)
+            var hpOut = 0f
+            for (step in 0 until 2) {
+                hpOut = raw - v.lp - q * v.bp
+                v.bp = (v.bp + f * hpOut).coerceIn(-3f, 3f)
+                v.lp = (v.lp + f * v.bp).coerceIn(-3f, 3f)
+            }
+            if (!v.lp.isFinite() || !v.bp.isFinite()) {
                 v.lp = 0f
                 v.bp = 0f
+                hpOut = 0f
             }
             val filtered = when (filterMode) {
                 FilterMode.LP -> v.lp
-                FilterMode.HP -> hp
+                FilterMode.HP -> hpOut
                 FilterMode.BP -> v.bp
             }
 
             sum += filtered * v.env1 * v.velocity * ampMod.coerceIn(0.2f, 1.6f)
         }
 
-        return tanh((sum * 0.42f * volume).toDouble()).toFloat()
+        return tanh((sum * 0.38f * volume).toDouble()).toFloat()
     }
 
     private inline fun stepAdsr(

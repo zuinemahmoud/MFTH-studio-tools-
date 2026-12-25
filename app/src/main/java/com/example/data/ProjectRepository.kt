@@ -139,6 +139,10 @@ class RoomProjectRepository(
         }
 
         val studioBundle = StudioStateCodec.decode(dao.getStudioState(projectId)?.payloadJson)
+        val padsWithSamples = pads.map { p ->
+            val customId = studioBundle.padSampleIds[p.padIndex]
+            if (customId != null) p.copy(customSampleId = customId) else p
+        }
 
         return ProjectState(
             id = proj.id,
@@ -147,7 +151,7 @@ class RoomProjectRepository(
             swingPercent = proj.swingPercent,
             masterGain = proj.masterGain,
             kitType = kit,
-            pads = pads,
+            pads = padsWithSamples,
             patterns = finalPatterns,
             activePatternId = activeId,
             songChain = songEntries,

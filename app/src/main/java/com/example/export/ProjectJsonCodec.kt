@@ -52,6 +52,7 @@ object ProjectJsonCodec {
                     put("pitchCents", p.pitchCents.toDouble())
                     put("muted", p.muted)
                     put("solo", p.solo)
+                    p.customSampleId?.let { put("customSampleId", it) }
                 },
             )
         }
@@ -122,6 +123,7 @@ object ProjectJsonCodec {
         require(fmt == FORMAT_ID) { "Format de fichier non reconnu (attendu : $FORMAT_ID)." }
 
         val kit = DrumKitType.fromId(root.optString("kitId", "808"))
+        val studioBundle = StudioStateCodec.decode(root.optJSONObject("studio")?.toString())
         val defaultPads = defaultPadsForKit(kit).toMutableList()
         root.optJSONArray("pads")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -129,6 +131,7 @@ object ProjectJsonCodec {
                 val idx = obj.optInt("padIndex", -1)
                 if (idx in 0 until TOTAL_PADS) {
                     val base = defaultPads[idx]
+                    val customId = obj.optString("customSampleId").takeIf { it.isNotBlank() } ?: studioBundle.padSampleIds[idx]
                     defaultPads[idx] = PadParams(
                         padIndex = idx,
                         name = obj.optString("name", base.name),
@@ -139,6 +142,7 @@ object ProjectJsonCodec {
                         pitchCents = obj.optDouble("pitchCents", 0.0).toFloat().coerceIn(-100f, 100f),
                         muted = obj.optBoolean("muted", false),
                         solo = obj.optBoolean("solo", false),
+                        customSampleId = customId,
                     )
                 }
             }
@@ -215,7 +219,6 @@ object ProjectJsonCodec {
         val activeId = root.optString("activePatternId", patterns.first().id).let { id ->
             if (patterns.any { it.id == id }) id else patterns.first().id
         }
-        val studioBundle = StudioStateCodec.decode(root.optJSONObject("studio")?.toString())
 
         ProjectState(
             id = UUID.randomUUID().toString(),

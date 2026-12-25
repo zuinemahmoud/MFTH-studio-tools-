@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,6 +70,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,6 +80,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -116,6 +121,10 @@ fun LibraryScreen(
     onSliceToPads: (SampleItem, startPadIndex: Int, sliceCount: Int) -> Unit,
     onDeleteSample: (SampleItem) -> Unit,
     onShowMessage: (String) -> Unit,
+    waveformPreviews: Map<String, List<Float>> = emptyMap(),
+    onRequestWaveform: (SampleItem) -> Unit = {},
+    onUpdateMetadata: (SampleItem, String, SampleCategory, List<String>) -> Unit = { _, _, _, _ -> },
+    onPreviewTrimmed: (SampleItem, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -336,6 +345,8 @@ fun LibraryScreen(
                 items(filtered, key = { it.id }) { item ->
                     SampleCard(
                         item = item,
+                        waveformPreview = waveformPreviews[item.id],
+                        onRequestWaveform = { onRequestWaveform(item) },
                         onPreview = { onPreviewSample(item) },
                         onFavorite = { onToggleFavorite(item.id) },
                         onAssign = { assignTargetSample = item },
@@ -415,6 +426,13 @@ fun LibraryScreen(
                 onSliceToPads(target, startPad, count)
                 editTargetSample = null
             },
+            onPreviewTrimmed = { s, e, norm ->
+                onPreviewTrimmed(target, s, e, norm)
+            },
+            onUpdateMetadata = { newName, newCategory, newTags ->
+                onUpdateMetadata(target, newName, newCategory, newTags)
+                editTargetSample = null
+            },
             onDismiss = { editTargetSample = null },
         )
     }
@@ -448,6 +466,8 @@ fun LibraryScreen(
 @Composable
 private fun SampleCard(
     item: SampleItem,
+    waveformPreview: List<Float>?,
+    onRequestWaveform: () -> Unit,
     onPreview: () -> Unit,
     onFavorite: () -> Unit,
     onAssign: () -> Unit,
@@ -455,6 +475,10 @@ private fun SampleCard(
     onDelete: () -> Unit,
 ) {
     val tokens = PulseForgeTheme.tokens
+    LaunchedEffect(item.id) {
+        onRequestWaveform()
+    }
+
     val durText = if (item.durationMs >= 1000L) {
         String.format(Locale.US, "%.2fs", item.durationMs / 1000.0)
     } else {
@@ -512,6 +536,31 @@ private fun SampleCard(
                         contentDescription = "Favori",
                         tint = if (item.isFavorite) tokens.accentSecondary else tokens.textMuted,
                     )
+                }
+            }
+
+            if (waveformPreview != null && waveformPreview.isNotEmpty()) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tokens.surface),
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    val barWidth = (w / waveformPreview.size).coerceAtLeast(2f)
+                    waveformPreview.forEachIndexed { i, amp ->
+                        val barHeight = (amp * h).coerceIn(2f, h)
+                        val x = i * (w / waveformPreview.size)
+                        val y = (h - barHeight) / 2f
+                        drawRoundRect(
+                            color = tokens.accentPrimary.copy(alpha = 0.75f),
+                            topLeft = Offset(x, y),
+                            size = Size(barWidth * 0.75f, barHeight),
+                            cornerRadius = CornerRadius(2f, 2f),
+                        )
+                    }
                 }
             }
 
@@ -713,7 +762,7 @@ private fun DownloadHttpsDialog(
                 }
                 Text("Catégorie :", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SampleCategory.selectableCategories.take(8).forEach { cat ->
+                    SampleCategory.selectableCategories.forEach { cat ->
                         FilterChip(
                             selected = category == cat,
                             onClick = { category = cat },
@@ -867,6 +916,8 @@ private fun EditSampleDialog(
     item: SampleItem,
     onApplyEdit: (startFrac: Float, endFrac: Float, autoTrim: Boolean, normalize: Boolean) -> Unit,
     onSlice: (startPadIndex: Int, sliceCount: Int) -> Unit,
+    onPreviewTrimmed: (startFrac: Float, endFrac: Float, normalize: Boolean) -> Unit = { _, _, _ -> },
+    onUpdateMetadata: (newName: String, newCategory: SampleCategory, newTags: List<String>) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -876,6 +927,10 @@ private fun EditSampleDialog(
     var normalize by remember { mutableStateOf(true) }
     var sliceCount by remember { mutableIntStateOf(4) }
     var startPad by remember { mutableIntStateOf(0) }
+
+    var editName by remember { mutableStateOf(item.name) }
+    var editCategory by remember { mutableStateOf(item.category) }
+    var editTags by remember { mutableStateOf(item.tags) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -918,6 +973,15 @@ private fun EditSampleDialog(
                     Switch(checked = normalize, onCheckedChange = { normalize = it })
                 }
 
+                OutlinedButton(
+                    onClick = { onPreviewTrimmed(startFrac, endFrac, normalize) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Écouter la découpe")
+                }
+
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Découper (Slice) vers des pads consécutifs",
@@ -950,6 +1014,42 @@ private fun EditSampleDialog(
                     Spacer(Modifier.width(6.dp))
                     Text("Découper en $sliceCount pads")
                 }
+
+                Spacer(Modifier.height(4.dp))
+                Text("Métadonnées & Tags", style = MaterialTheme.typography.labelLarge, color = tokens.accentPrimary)
+                OutlinedTextField(
+                    value = editName,
+                    onValueChange = { editName = it },
+                    label = { Text("Nom du sample") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("Catégorie :", style = MaterialTheme.typography.labelSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SampleCategory.selectableCategories.forEach { cat ->
+                        FilterChip(
+                            selected = editCategory == cat,
+                            onClick = { editCategory = cat },
+                            label = { Text(cat.label, maxLines = 1) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = editTags,
+                    onValueChange = { editTags = it },
+                    label = { Text("Tags (séparés par des virgules)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    onClick = {
+                        val tagsList = editTags.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                        onUpdateMetadata(editName, editCategory, tagsList)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Enregistrer les métadonnées")
+                }
             }
         },
         confirmButton = {
@@ -958,7 +1058,7 @@ private fun EditSampleDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annuler") }
+            TextButton(onClick = onDismiss) { Text("Fermer") }
         },
     )
 }

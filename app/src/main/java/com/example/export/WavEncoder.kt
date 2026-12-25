@@ -48,7 +48,11 @@ object WavEncoder {
 
     private class ActivePadVoice(
         val samples: FloatArray,
-        var pos: Int = 0,
+        var pos: Double = 0.0,
+        val startPos: Double = 0.0,
+        val endPos: Double = (samples.size - 1).toDouble().coerceAtLeast(0.0),
+        val stepRate: Double = 1.0,
+        val reverse: Boolean = false,
         val gain: Float = 1f,
         val panL: Float = 0.707f,
         val panR: Float = 0.707f,
@@ -62,6 +66,7 @@ object WavEncoder {
         stem: ExportStem = ExportStem.MASTER,
         scope: ExportScope = ExportScope.ACTIVE_PATTERN,
         repeatCount: Int = 1,
+        customPadSamples: Array<FloatArray?>? = null,
         onProgress: ((Float) -> Unit)? = null,
     ): WavRenderResult {
         val sequence = buildPatternSequence(project, scope, repeatCount.coerceIn(1, 8))
@@ -124,6 +129,10 @@ object WavEncoder {
         var peak = 0f
         var writtenFrames = 0L
         val scDecay = kotlin.math.exp(-1.0 / (sampleRate * 0.14)).toFloat()
+        var dcPrevInL = 0f
+        var dcPrevOutL = 0f
+        var dcPrevInR = 0f
+        var dcPrevOutR = 0f
 
         while (writtenFrames < totalFrames) {
             byteBuf.clear()
@@ -149,12 +158,31 @@ object WavEncoder {
                             if (st.active) {
                                 val padCfg = project.pads.getOrNull(t)
                                 if (padCfg?.muted != true) {
+                                    val buf = customPadSamples?.getOrNull(t)?.takeIf { it.size >= 2 } ?: kitBuffers[t]
                                     val vGain = st.velocity * (padCfg?.volume ?: 0.85f)
                                     val pan = (padCfg?.pan ?: 0f).coerceIn(-1f, 1f)
                                     val panL = kotlin.math.cos((pan + 1f) * 0.25 * Math.PI).toFloat()
                                     val panR = kotlin.math.sin((pan + 1f) * 0.25 * Math.PI).toFloat()
-                                    activeVoices.add(ActivePadVoice(kitBuffers[t], 0, vGain, panL, panR))
-                                    if (t == 0) sidechainEnv = 1f
+                                    val trimS = (padCfg?.trimStart ?: 0f).coerceIn(0f, 0.95f)
+                                    val trimE = (padCfg?.trimEnd ?: 1f).coerceIn(trimS + 0.02f, 1f)
+                                    val startP = (trimS * buf.size).toDouble().coerceIn(0.0, (buf.size - 2).toDouble().coerceAtLeast(0.0))
+                                    val endP = (trimE * buf.size).toDouble().coerceIn(startP + 1.0, (buf.size - 1).toDouble().coerceAtLeast(0.0))
+                                    val rev = padCfg?.reverse == true
+                                    val rate = SequencerMath.pitchRatioFromCents((padCfg?.totalPitchCents ?: 0f) + st.pitchCents).toDouble()
+                                    activeVoices.add(
+                                        ActivePadVoice(
+                                            samples = buf,
+                                            pos = if (rev) endP else startP,
+                                            startPos = startP,
+                                            endPos = endP,
+                                            stepRate = rate,
+                                            reverse = rev,
+                                            gain = vGain,
+                                            panL = panL,
+                                            panR = panR,
+                                        ),
+                                    )
+                                    if (t == 0 || t == 16) sidechainEnv = 1f
                                     if (activeVoices.size > 48) activeVoices.removeAt(0)
                                 }
                             }
@@ -195,18 +223,24 @@ object WavEncoder {
                     }
                 }
 
-                // Mix batterie
+                // Mix batterie avec interpolation linéaire
                 var dL = 0f
                 var dR = 0f
                 var i = activeVoices.size - 1
                 while (i >= 0) {
                     val v = activeVoices[i]
-                    if (v.pos >= v.samples.size) {
+                    val done = if (v.reverse) v.pos <= v.startPos else v.pos >= v.endPos
+                    if (done || v.samples.isEmpty()) {
                         activeVoices.removeAt(i)
                     } else {
-                        val s = v.samples[v.pos++] * v.gain
+                        val idx0 = v.pos.toInt().coerceIn(0, v.samples.size - 1)
+                        val idx1 = if (v.reverse) (idx0 - 1).coerceAtLeast(0) else (idx0 + 1).coerceAtMost(v.samples.size - 1)
+                        val frac = kotlin.math.abs(v.pos - idx0).toFloat()
+                        val interp = v.samples[idx0] + (v.samples[idx1] - v.samples[idx0]) * frac
+                        val s = interp * v.gain
                         dL += s * v.panL
                         dR += s * v.panR
+                        if (v.reverse) v.pos -= v.stepRate else v.pos += v.stepRate
                     }
                     i--
                 }
@@ -219,8 +253,8 @@ object WavEncoder {
                 bassFx.processStereo(bSample * bassGain, bSample * bassGain, fxBassSlots, project.bpm, sidechainEnv)
                 synthFx.processStereo(sSample * synthGain, sSample * synthGain, fxSynthSlots, project.bpm, sidechainEnv)
 
-                var sumL = drumsFx.outL + bassFx.outL + synthFx.outL
-                var sumR = drumsFx.outR + bassFx.outR + synthFx.outR
+                var sumL = (drumsFx.outL + bassFx.outL + synthFx.outL) * 0.76f
+                var sumR = (drumsFx.outR + bassFx.outR + synthFx.outR) * 0.76f
 
                 if (stem == ExportStem.MASTER) {
                     masterFx.processStereo(sumL, sumR, fxMasterSlots, project.bpm, 0f)
@@ -228,9 +262,19 @@ object WavEncoder {
                     sumR = masterFx.outR * masterGain
                 }
 
+                // Filtre DC 1-pôle avant soft limiter
+                val rawL = if (sumL.isFinite()) sumL else 0f
+                val rawR = if (sumR.isFinite()) sumR else 0f
+                val dcL = rawL - dcPrevInL + 0.995f * dcPrevOutL
+                dcPrevInL = rawL
+                dcPrevOutL = if (dcL.isFinite()) dcL else 0f
+                val dcR = rawR - dcPrevInR + 0.995f * dcPrevOutR
+                dcPrevInR = rawR
+                dcPrevOutR = if (dcR.isFinite()) dcR else 0f
+
                 // Soft limiter de sécurité anti-saturation
-                val outL = tanh(sumL.toDouble()).toFloat().coerceIn(-1f, 1f)
-                val outR = tanh(sumR.toDouble()).toFloat().coerceIn(-1f, 1f)
+                val outL = tanh(dcPrevOutL.toDouble()).toFloat().coerceIn(-0.995f, 0.995f)
+                val outR = tanh(dcPrevOutR.toDouble()).toFloat().coerceIn(-0.995f, 0.995f)
                 val absMax = maxOf(kotlin.math.abs(outL), kotlin.math.abs(outR))
                 if (absMax > peak) peak = absMax
 
@@ -261,9 +305,19 @@ object WavEncoder {
         bitDepth: WavBitDepth = WavBitDepth.PCM_16,
         stem: ExportStem = ExportStem.MASTER,
         scope: ExportScope = ExportScope.ACTIVE_PATTERN,
+        customPadSamples: Array<FloatArray?>? = null,
     ): Pair<ByteArray, WavRenderResult> {
         val baos = ByteArrayOutputStream()
-        val res = renderProjectToWav(project, baos, sampleRate, bitDepth, stem, scope, repeatCount = 1)
+        val res = renderProjectToWav(
+            project = project,
+            output = baos,
+            sampleRate = sampleRate,
+            bitDepth = bitDepth,
+            stem = stem,
+            scope = scope,
+            repeatCount = 1,
+            customPadSamples = customPadSamples,
+        )
         return baos.toByteArray() to res
     }
 
