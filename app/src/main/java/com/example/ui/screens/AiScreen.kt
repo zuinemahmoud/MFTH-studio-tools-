@@ -54,10 +54,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiAction
+import com.example.ai.AiActionCategory
 import com.example.ai.AiHistoryItem
 import com.example.ai.AiPlanResult
 import com.example.ai.AiProviderConfig
 import com.example.ai.AiProviderType
+import com.example.ai.AiQuickAction
+import com.example.ai.AiQuickActionsCatalog
 import com.example.ai.CatalogModelFile
 import com.example.ai.DeviceAiCapability
 import com.example.ai.HfRepoSummary
@@ -134,6 +137,10 @@ fun AiScreen(
     onInspectRepo: (String) -> Unit,
     onAutoRefreshCatalog: () -> Unit,
     onUndo: () -> Unit,
+    autoApplyQuickActions: Boolean = false,
+    onToggleAutoApplyQuickActions: (Boolean) -> Unit = {},
+    onTriggerQuickAction: (AiQuickAction) -> Unit = {},
+    onOfflineRescue: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -144,6 +151,7 @@ fun AiScreen(
     var promptText by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var selectedTier by remember { mutableStateOf(ModelSizeTier.ALL) }
+    var selectedQuickCategory by remember { mutableStateOf(AiActionCategory.ALL) }
 
     LaunchedEffect(activeTab) {
         if (activeTab == 1) onAutoRefreshCatalog()
@@ -365,9 +373,53 @@ fun AiScreen(
                         }
                     }
 
-                    // Suggestions rapides (partitions & mélodies)
+                    // Actions IA par défaut (catégorisées, 1 clic)
                     item(key = "quick_prompts") {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val filtered = remember(selectedQuickCategory) {
+                            AiQuickActionsCatalog.filterByCategory(selectedQuickCategory)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "Actions IA par défaut (1 clic)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = tokens.textPrimary,
+                                )
+                                FilterChip(
+                                    selected = autoApplyQuickActions,
+                                    onClick = { onToggleAutoApplyQuickActions(!autoApplyQuickActions) },
+                                    label = { Text(if (autoApplyQuickActions) "Auto-appliquer : ON" else "Auto-appliquer : OFF") },
+                                    modifier = Modifier.testTag("ai_screen_auto_apply_chip"),
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            ) {
+                                AiActionCategory.entries.forEach { cat ->
+                                    FilterChip(
+                                        selected = selectedQuickCategory == cat,
+                                        onClick = { selectedQuickCategory = cat },
+                                        label = { Text(cat.label) },
+                                    )
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            ) {
+                                filtered.forEach { act ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { if (!isBusy) onTriggerQuickAction(act) },
+                                        label = { Text("${act.label} · ${act.subtitle}", maxLines = 1) },
+                                    )
+                                }
+                            }
                             Text("Idées rapides (partitions & mélodies)", style = MaterialTheme.typography.labelMedium, color = tokens.textMuted)
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -391,6 +443,7 @@ fun AiScreen(
                                 plan = pendingPlan,
                                 onApply = onApplyPendingPlan,
                                 onDismiss = onDismissPendingPlan,
+                                onOfflineRescue = onOfflineRescue,
                             )
                         }
                     }
@@ -493,6 +546,7 @@ private fun PendingPlanCard(
     plan: AiPlanResult,
     onApply: () -> Unit,
     onDismiss: () -> Unit,
+    onOfflineRescue: () -> Unit,
 ) {
     val tokens = PulseForgeTheme.tokens
     val drumSteps = remember(plan) {
@@ -579,7 +633,17 @@ private fun PendingPlanCard(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!hasError) {
+                if (hasError) {
+                    Button(
+                        onClick = onOfflineRescue,
+                        colors = ButtonDefaults.buttonColors(containerColor = tokens.accentWarning),
+                        modifier = Modifier.weight(1f).testTag("ai_offline_rescue_button"),
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Secours local", color = tokens.background, fontWeight = FontWeight.Bold)
+                    }
+                } else {
                     Button(
                         onClick = onApply,
                         enabled = plan.actions.isNotEmpty(),
@@ -593,7 +657,7 @@ private fun PendingPlanCard(
                 }
                 OutlinedButton(
                     onClick = onDismiss,
-                    modifier = (if (hasError) Modifier.fillMaxWidth() else Modifier).testTag("ai_dismiss_plan_button"),
+                    modifier = Modifier.testTag("ai_dismiss_plan_button"),
                 ) {
                     Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))

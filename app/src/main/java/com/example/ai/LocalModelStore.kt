@@ -128,6 +128,10 @@ class LocalModelStore(private val context: Context) {
                 if (finalStatus == 401 || finalStatus == 403) {
                     error("Accès refusé ($finalStatus). Ce modèle nécessite d'accepter sa licence et d'ajouter un jeton Hugging Face dans « Cloud & LAN ».")
                 }
+                if (finalStatus == 416) {
+                    partFile.delete()
+                    error("Reprise HTTP invalide (416) — fichier partiel réinitialisé, réessayez.")
+                }
                 if (finalStatus !in listOf(200, 206)) {
                     error("Téléchargement refusé (HTTP $finalStatus).")
                 }
@@ -178,9 +182,8 @@ class LocalModelStore(private val context: Context) {
                     partFile.delete()
                     error("Fichier téléchargé invalide ou incomplet (< 1 Mo).")
                 }
-                if (item.sizeBytes > 0L && kotlin.math.abs(partFile.length() - item.sizeBytes) > item.sizeBytes / 10L) {
-                    // Tolère ~10 % d'écart si une estimation de carte a bougé, mais bloque les troncatures sévères
-                    error("Taille téléchargée (${partFile.length() / (1024 * 1024)} Mo) trop différente de la taille attendue (${item.sizeMb} Mo).")
+                if (contentLength > 0L && totalBytes > 0L && partFile.length() < totalBytes * 9L / 10L) {
+                    error("Téléchargement interrompu (${partFile.length() / (1024 * 1024)} Mo / ${totalBytes / (1024 * 1024)} Mo).")
                 }
 
                 if (destFile.exists()) destFile.delete()

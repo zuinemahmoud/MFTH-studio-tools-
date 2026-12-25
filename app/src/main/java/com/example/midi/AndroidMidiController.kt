@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class MidiTargetInstrument(val id: String, val label: String) {
     SYNTH("synth", "Synthé"),
@@ -127,9 +128,12 @@ class AndroidMidiController(
         appContext.getSystemService(Context.MIDI_SERVICE) as? MidiManager
     } else null
 
-    private var openDevice: MidiDevice? = null
-    private var openPort: MidiOutputPort? = null
-    private var deviceInfos: List<MidiDeviceInfo> = emptyList()
+    private val midiLock = Any()
+    private val connectGeneration = AtomicInteger(0)
+
+    @Volatile private var openDevice: MidiDevice? = null
+    @Volatile private var openPort: MidiOutputPort? = null
+    @Volatile private var deviceInfos: List<MidiDeviceInfo> = emptyList()
 
     private val _state = MutableStateFlow(
         MidiControllerState(
@@ -145,10 +149,12 @@ class AndroidMidiController(
 
     private val receiver = object : MidiReceiver() {
         override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
-            val events = MidiMessageParser.parseBytes(msg, offset, count)
+            if (count <= 0 || offset < 0 || offset >= msg.size) return
+            val events = runCatching { MidiMessageParser.parseBytes(msg, offset, count) }.getOrNull().orEmpty()
+            if (events.isEmpty()) return
             val target = _state.value.target
             events.forEach { evt ->
-                onEvent(evt, target)
+                runCatching { onEvent(evt, target) }
                 val label = when (evt) {
                     is ParsedMidiEvent.NoteOn -> "Note ON #${evt.note} · vél ${evt.velocity} (canal ${evt.channel + 1})"
                     is ParsedMidiEvent.NoteOff -> "Note OFF #${evt.note} (canal ${evt.channel + 1})"
@@ -175,8 +181,10 @@ class AndroidMidiController(
     }
 
     init {
-        midiManager?.registerDeviceCallback(deviceCallback, handler)
-        refreshDevices()
+        runCatching {
+            midiManager?.registerDeviceCallback(deviceCallback, handler)
+            refreshDevices()
+        }
     }
 
     fun setTarget(target: MidiTargetInstrument) {
@@ -186,72 +194,105 @@ class AndroidMidiController(
     @Suppress("DEPRECATION")
     fun refreshDevices() {
         val mm = midiManager ?: return
-        val infos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            mm.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM).toList()
-        } else {
-            mm.devices.toList()
-        }
-        deviceInfos = infos.filter { it.outputPortCount > 0 }
-        val summaries = deviceInfos.map { info ->
-            val props = info.properties
-            val name = props.getString(MidiDeviceInfo.PROPERTY_NAME)
-                ?: props.getString(MidiDeviceInfo.PROPERTY_PRODUCT)
-                ?: "Périphérique MIDI #${info.id}"
-            val mfg = props.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty()
-            MidiDeviceSummary(info.id, name, mfg, info.outputPortCount)
-        }
-        _state.update {
-            it.copy(
-                devices = summaries,
-                statusMessage = if (summaries.isEmpty()) {
-                    "Aucun contrôleur MIDI d'entrée détecté"
-                } else {
-                    "${summaries.size} périphérique(s) MIDI détecté(s)"
-                },
-            )
+        runCatching {
+            val infos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                mm.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM).toList()
+            } else {
+                mm.devices.toList()
+            }
+            val filtered = infos.filter { it.outputPortCount > 0 }
+            deviceInfos = filtered
+            val summaries = filtered.map { info ->
+                val props = info.properties
+                val name = props.getString(MidiDeviceInfo.PROPERTY_NAME)
+                    ?: props.getString(MidiDeviceInfo.PROPERTY_PRODUCT)
+                    ?: "Périphérique MIDI #${info.id}"
+                val mfg = props.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty()
+                MidiDeviceSummary(info.id, name, mfg, info.outputPortCount)
+            }
+            _state.update {
+                it.copy(
+                    devices = summaries,
+                    statusMessage = if (summaries.isEmpty()) {
+                        "Aucun contrôleur MIDI d'entrée détecté"
+                    } else {
+                        "${summaries.size} périphérique(s) MIDI détecté(s)"
+                    },
+                )
+            }
         }
     }
 
     fun connect(deviceId: Int) {
         val mm = midiManager ?: return
         val info = deviceInfos.firstOrNull { it.id == deviceId } ?: return
-        disconnect()
+        val gen = connectGeneration.incrementAndGet()
+        disconnectInternal(invalidateGen = false)
         val devName = info.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI #$deviceId"
         _state.update { it.copy(statusMessage = "Connexion à $devName…") }
-        mm.openDevice(
-            info,
-            { device ->
-                if (device == null) {
-                    _state.update { it.copy(statusMessage = "Impossible d'ouvrir $devName") }
-                    return@openDevice
-                }
-                val port = device.openOutputPort(0)
-                if (port == null) {
-                    device.close()
-                    _state.update { it.copy(statusMessage = "Aucun port de sortie sur $devName") }
-                    return@openDevice
-                }
-                port.connect(receiver)
-                openDevice = device
-                openPort = port
-                _state.update {
-                    it.copy(
-                        connectedDeviceId = deviceId,
-                        connectedDeviceName = devName,
-                        statusMessage = "Connecté à $devName",
-                    )
-                }
-            },
-            handler,
-        )
+        runCatching {
+            mm.openDevice(
+                info,
+                { device ->
+                    if (gen != connectGeneration.get()) {
+                        runCatching { device?.close() }
+                        return@openDevice
+                    }
+                    if (device == null) {
+                        _state.update { it.copy(statusMessage = "Impossible d'ouvrir $devName") }
+                        return@openDevice
+                    }
+                    val port = runCatching { device.openOutputPort(0) }.getOrNull()
+                    if (port == null) {
+                        runCatching { device.close() }
+                        _state.update { it.copy(statusMessage = "Aucun port de sortie sur $devName") }
+                        return@openDevice
+                    }
+                    val connected = runCatching { port.connect(receiver) }.isSuccess
+                    if (!connected) {
+                        runCatching { port.close() }
+                        runCatching { device.close() }
+                        _state.update { it.copy(statusMessage = "Échec connexion port sur $devName") }
+                        return@openDevice
+                    }
+                    synchronized(midiLock) {
+                        if (gen != connectGeneration.get()) {
+                            runCatching { port.disconnect(receiver) }
+                            runCatching { port.close() }
+                            runCatching { device.close() }
+                            return@openDevice
+                        }
+                        openDevice = device
+                        openPort = port
+                    }
+                    _state.update {
+                        it.copy(
+                            connectedDeviceId = deviceId,
+                            connectedDeviceName = devName,
+                            statusMessage = "Connecté à $devName",
+                        )
+                    }
+                },
+                handler,
+            )
+        }.onFailure { err ->
+            _state.update { it.copy(statusMessage = "Erreur MIDI : ${err.localizedMessage ?: "ouverture impossible"}") }
+        }
     }
 
     fun disconnect() {
-        runCatching { openPort?.disconnect(receiver) }
-        runCatching { openPort?.close() }
-        runCatching { openDevice?.close() }
-        openPort = null
-        openDevice = null
+        disconnectInternal(invalidateGen = true)
+    }
+
+    private fun disconnectInternal(invalidateGen: Boolean) {
+        if (invalidateGen) connectGeneration.incrementAndGet()
+        synchronized(midiLock) {
+            runCatching { openPort?.disconnect(receiver) }
+            runCatching { openPort?.close() }
+            runCatching { openDevice?.close() }
+            openPort = null
+            openDevice = null
+        }
         _state.update {
             it.copy(
                 connectedDeviceId = null,

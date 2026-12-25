@@ -499,34 +499,40 @@ class AudioTrackEngine(
     }
 
     private fun requestAudioFocus() {
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(attrs)
-            .setOnAudioFocusChangeListener(focusChangeListener)
-            .build()
-        focusRequest = req
-        val result = audioManager.requestAudioFocus(req)
-        hasFocus.set(if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) 1 else 0)
+        runCatching {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(focusChangeListener)
+                .build()
+            focusRequest = req
+            val result = audioManager.requestAudioFocus(req)
+            hasFocus.set(if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) 1 else 0)
+        }
     }
 
     private fun abandonAudioFocus() {
-        focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        runCatching {
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        }
         focusRequest = null
     }
 
     private fun registerNoisyReceiver() {
         if (receiverRegistered) return
-        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-        ContextCompat.registerReceiver(
-            appContext,
-            becomingNoisyReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        receiverRegistered = true
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            ContextCompat.registerReceiver(
+                appContext,
+                becomingNoisyReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            receiverRegistered = true
+        }
     }
 
     private fun unregisterNoisyReceiver() {
@@ -538,36 +544,50 @@ class AudioTrackEngine(
     }
 
     private fun buildAudioTrack(requestedFrames: Int, lowLatency: Boolean): AudioTrack {
-        val minBytes = AudioTrack.getMinBufferSize(
+        val rawMinBytes = AudioTrack.getMinBufferSize(
             currentSampleRate,
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_FLOAT,
-        ).coerceAtLeast(requestedFrames * 8)
+        )
+        val minBytes = (if (rawMinBytes > 0) rawMinBytes else 4096).coerceAtLeast(requestedFrames * 8)
         val desiredBytes = (requestedFrames * 2 * 4).coerceAtLeast(minBytes)
 
-        val builder = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build(),
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(currentSampleRate)
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                    .build(),
-            )
-            .setBufferSizeInBytes(desiredBytes)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-
-        if (lowLatency) {
-            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-        } else {
-            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
+        fun createTrack(bytes: Int, perfMode: Int): AudioTrack {
+            return AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(currentSampleRate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(bytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(perfMode)
+                .build()
         }
-        return builder.build()
+
+        val primaryMode = if (lowLatency) {
+            AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+        } else {
+            AudioTrack.PERFORMANCE_MODE_POWER_SAVING
+        }
+        val primary = runCatching { createTrack(desiredBytes, primaryMode) }.getOrNull()
+        if (primary != null && primary.state == AudioTrack.STATE_INITIALIZED) {
+            return primary
+        }
+        runCatching { primary?.release() }
+
+        // Fallback sûr en mode standard avec buffer doublé si le mode basse latence échoue
+        val safeBytes = (desiredBytes * 2).coerceAtLeast(minBytes * 2)
+        val fallback = createTrack(safeBytes, AudioTrack.PERFORMANCE_MODE_NONE)
+        return fallback
     }
 
     private fun audioLoop() {
@@ -608,10 +628,15 @@ class AudioTrackEngine(
         val combStoreL = FloatArray(4)
         val combStoreR = FloatArray(4)
 
-        var track = buildAudioTrack(targetBufferFrames, lowLatencyMode)
+        var track: AudioTrack? = runCatching { buildAudioTrack(targetBufferFrames, lowLatencyMode) }.getOrNull()
         var actualBlockFrames = targetBufferFrames.coerceIn(128, 1024)
         var outBuffer = FloatArray(actualBlockFrames * 2)
-        track.play()
+        if (track?.state == AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.play() }
+        } else {
+            runCatching { track?.release() }
+            track = null
+        }
 
         var isPlaying = false
         var isCountingIn = false
@@ -947,20 +972,28 @@ class AudioTrackEngine(
 
         val emptyFxSlots = emptyList<FxSlot>()
 
+        try {
         while (running) {
-            if (restartRequested) {
+            if (restartRequested || track == null || track.state != AudioTrack.STATE_INITIALIZED) {
                 restartRequested = false
                 try {
-                    track.stop()
-                    track.release()
+                    track?.stop()
+                    track?.release()
                 } catch (_: Exception) { }
-                track = buildAudioTrack(targetBufferFrames, lowLatencyMode)
+                track = runCatching { buildAudioTrack(targetBufferFrames, lowLatencyMode) }.getOrNull()
                 actualBlockFrames = targetBufferFrames.coerceIn(128, 1024)
                 if (outBuffer.size != actualBlockFrames * 2) {
                     outBuffer = FloatArray(actualBlockFrames * 2)
                 }
-                track.play()
-                underrunBaseline.set(track.underrunCount)
+                if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
+                    runCatching { track.play() }
+                    underrunBaseline.set(runCatching { track.underrunCount }.getOrDefault(0))
+                } else {
+                    runCatching { track?.release() }
+                    track = null
+                    runCatching { Thread.sleep(80L) }
+                    continue
+                }
             }
 
             val blockStartNs = System.nanoTime()
@@ -1044,7 +1077,7 @@ class AudioTrackEngine(
                     LockFreeCommandQueue.Type.SET_METRONOME -> metronomeEnabled = cmd.intArg == 1
                     LockFreeCommandQueue.Type.SET_COUNT_IN -> countInEnabled = cmd.intArg == 1
                     LockFreeCommandQueue.Type.CLEAR_CLIP -> clipFlag = false
-                    LockFreeCommandQueue.Type.RESET_UNDERRUNS -> underrunBaseline.set(track.underrunCount)
+                    LockFreeCommandQueue.Type.RESET_UNDERRUNS -> underrunBaseline.set(runCatching { track?.underrunCount ?: 0 }.getOrDefault(0))
                     LockFreeCommandQueue.Type.PREVIEW_SAMPLE -> {
                         previewSampleRef.get()?.let { spawnPreviewVoice(it) }
                     }
@@ -1276,6 +1309,8 @@ class AudioTrackEngine(
 
                 var outL = masterFx.outL * masterBusGain
                 var outR = masterFx.outR * masterBusGain
+                if (!outL.isFinite()) outL = 0f
+                if (!outR.isFinite()) outR = 0f
                 val rawPeak = maxOf(abs(outL), abs(outR))
                 if (rawPeak > 0.99f) clipFlag = true
                 if (rawPeak > blockMasterPeak) blockMasterPeak = rawPeak
@@ -1302,13 +1337,23 @@ class AudioTrackEngine(
             synthPeakHold = maxOf(blockSynthPeak, synthPeakHold * 0.86f)
             masterPeakHold = maxOf(blockMasterPeak, masterPeakHold * 0.88f)
 
-            track.write(outBuffer, 0, outBuffer.size, AudioTrack.WRITE_BLOCKING)
+            val activeTrack = track
+            val written = if (activeTrack != null) {
+                runCatching { activeTrack.write(outBuffer, 0, outBuffer.size, AudioTrack.WRITE_BLOCKING) }.getOrDefault(-1)
+            } else -1
+            if (written < 0) {
+                // Récupération automatique (ex. casque Bluetooth débranché / ERROR_DEAD_OBJECT)
+                restartRequested = true
+                runCatching { Thread.sleep(30L) }
+                continue
+            }
 
             val nowNs = System.nanoTime()
             if (nowNs - lastStatsPushNs >= 38_000_000L) {
                 lastStatsPushNs = nowNs
-                val underruns = (track.underrunCount - underrunBaseline.get()).coerceAtLeast(0)
-                val estLatency = (track.bufferSizeInFrames.toFloat() / currentSampleRate.toFloat()) * 1000f
+                val underruns = (runCatching { activeTrack.underrunCount }.getOrDefault(0) - underrunBaseline.get()).coerceAtLeast(0)
+                val framesCount = runCatching { activeTrack.bufferSizeInFrames }.getOrDefault(actualBlockFrames).coerceAtLeast(1)
+                val estLatency = (framesCount.toFloat() / currentSampleRate.toFloat()) * 1000f
                 _stats.value = AudioEngineStats(
                     isRunning = true,
                     isPlaying = isPlaying,
@@ -1317,7 +1362,7 @@ class AudioTrackEngine(
                     currentStep = currentPatternStep,
                     barCount = barCount,
                     sampleRate = currentSampleRate,
-                    bufferFrames = track.bufferSizeInFrames,
+                    bufferFrames = framesCount,
                     estimatedLatencyMs = estLatency,
                     underrunCount = underruns,
                     cpuLoadPercent = cpuLoadEma,
@@ -1333,11 +1378,14 @@ class AudioTrackEngine(
                 )
             }
         }
-
-        try {
-            track.stop()
-            track.release()
-        } catch (_: Exception) { }
+        } finally {
+            running = false
+            _stats.value = _stats.value.copy(isRunning = false, isPlaying = false)
+            try {
+                track?.stop()
+                track?.release()
+            } catch (_: Exception) { }
+        }
     }
 
     companion object {

@@ -56,12 +56,21 @@ class PulseForgeApp : Application() {
         aiEngine = CloudAiEngine(apiKeyVault, localLlmEngine, firebaseGeminiEngine)
         settingsStore = SettingsStore(this)
         audioEngine = AudioTrackEngine(this)
-        audioEngine.start()
+        runCatching { audioEngine.start() }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
+            // Libère uniquement la génération en cours si pression mémoire critique
+            runCatching { localLlmEngine.cancelGeneration() }
+        }
     }
 
     override fun onTerminate() {
-        localLlmEngine.releaseAll()
-        audioEngine.release()
+        runCatching { localLlmEngine.releaseAll() }
+        runCatching { audioEngine.release() }
         super.onTerminate()
     }
 }

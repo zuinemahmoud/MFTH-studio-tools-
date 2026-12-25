@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,7 +21,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FilterAlt
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.InstantLiveMacro
 import com.example.fx.MacroSlot
 import com.example.fx.MixerBus
 import com.example.fx.MixerChannel
@@ -82,6 +87,13 @@ fun LiveScreen(
     onSetMacroValue: (Int, Float) -> Unit,
     onVariation: () -> Unit,
     onPanic: () -> Unit,
+    onUnmuteAll: () -> Unit = {},
+    onHumanize: () -> Unit = {},
+    onRandomStyle: () -> Unit = {},
+    onCaptureNextScene: () -> Unit = {},
+    onClearPerfFx: () -> Unit = {},
+    onApplyInstantMacro: (InstantLiveMacro) -> Unit = {},
+    onOpenAiQuickSheet: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -196,6 +208,77 @@ fun LiveScreen(
                     }
                 }
             }
+        }
+
+        // Barre Qualité de vie Live & Macros instantanées (0 latence)
+        LiveSectionHeader(
+            title = "Macros & Actions rapides Live",
+            subtitle = "Transitions sans latence et outils de secours sur scène",
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            InstantLiveMacro.entries.forEach { macro ->
+                FilterChip(
+                    selected = false,
+                    onClick = { onApplyInstantMacro(macro) },
+                    label = { Text(macro.label, maxLines = 1) },
+                    modifier = Modifier.testTag("live_instant_macro_${macro.id}"),
+                )
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            FilterChip(
+                selected = false,
+                onClick = onUnmuteAll,
+                leadingIcon = { Icon(Icons.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Tout démuter", maxLines = 1) },
+                modifier = Modifier.testTag("live_qol_unmute_all"),
+            )
+            FilterChip(
+                selected = false,
+                onClick = onCaptureNextScene,
+                leadingIcon = { Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Capturer scène", maxLines = 1) },
+                modifier = Modifier.testTag("live_qol_capture_next"),
+            )
+            FilterChip(
+                selected = false,
+                onClick = onHumanize,
+                leadingIcon = { Icon(Icons.Filled.Grain, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Humaniser", maxLines = 1) },
+                modifier = Modifier.testTag("live_qol_humanize"),
+            )
+            FilterChip(
+                selected = false,
+                onClick = onRandomStyle,
+                leadingIcon = { Icon(Icons.Filled.Casino, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Style surprise", maxLines = 1) },
+                modifier = Modifier.testTag("live_qol_random_style"),
+            )
+            if (activePerformanceFxId != null) {
+                FilterChip(
+                    selected = true,
+                    onClick = onClearPerfFx,
+                    label = { Text("Couper FX", maxLines = 1) },
+                    modifier = Modifier.testTag("live_qol_clear_fx"),
+                )
+            }
+            FilterChip(
+                selected = false,
+                onClick = onOpenAiQuickSheet,
+                leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = tokens.accentSecondary) },
+                label = { Text("IA Live", maxLines = 1) },
+                modifier = Modifier.testTag("live_qol_ai_sheet"),
+            )
         }
 
         // Section 1 : 8 Scènes Live persistantes
@@ -347,7 +430,7 @@ fun LiveScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(96.dp))
     }
 }
 

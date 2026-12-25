@@ -257,11 +257,27 @@ class FirebaseGeminiAiEngine {
                 actions = emptyList(),
                 sourceLabel = "Gemini (Firebase IA)",
                 usedFallback = false,
-                errorMessage = "Délai dépassé après bascule automatique. Réessayez dans un instant.",
+                errorMessage = "Délai dépassé après bascule automatique. Réessayez ou utilisez le secours local.",
             )
         } catch (e: CancellationException) {
             _streamingPreview.value = ""
             throw e
+        } catch (e: IllegalStateException) {
+            _streamingPreview.value = ""
+            Log.e(TAG, "FirebaseApp non initialisée ou configuration absente", e)
+            val raw = e.localizedMessage.orEmpty()
+            val msg = if (raw.contains("FirebaseApp", ignoreCase = true)) {
+                "Firebase non configuré dans cet APK (google-services.json absent). Utilisez le secours local ou un modèle téléchargé."
+            } else {
+                raw.take(220).ifBlank { "État Firebase invalide." }
+            }
+            AiPlanResult(
+                summary = "Gemini Firebase indisponible.",
+                actions = emptyList(),
+                sourceLabel = "Gemini (Firebase IA)",
+                usedFallback = false,
+                errorMessage = msg,
+            )
         } catch (e: Exception) {
             _streamingPreview.value = ""
             Log.e(TAG, "Firebase AI Logic generation failed", e)

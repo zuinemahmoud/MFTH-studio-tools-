@@ -22,14 +22,31 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Grain
+import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -91,11 +108,25 @@ fun TransportBar(
     onRedo: () -> Unit,
     onClearClip: () -> Unit,
     onOpenGuide: () -> Unit,
+    floatingPlayerVisible: Boolean = true,
+    onOpenAiQuickSheet: () -> Unit = {},
+    onToggleFloatingPlayer: () -> Unit = {},
+    onVariation: () -> Unit = {},
+    onHumanize: () -> Unit = {},
+    onRandomStyle: () -> Unit = {},
+    onDuplicatePattern: () -> Unit = {},
+    onCaptureScene: () -> Unit = {},
+    onUnmuteAll: () -> Unit = {},
+    onPanic: () -> Unit = {},
+    onOpenExport: () -> Unit = {},
+    onOpenDiagnostic: () -> Unit = {},
+    onStabilizeAudio: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
     var showBpmDialog by remember { mutableStateOf(false) }
     var showSwingDialog by remember { mutableStateOf(false) }
+    var showStudioMenu by remember { mutableStateOf(false) }
 
     Surface(
         color = tokens.surface,
@@ -259,17 +290,111 @@ fun TransportBar(
                     )
                 }
 
-                // Aide 60s
+                // Raccourci Assistant IA rapide
                 IconButton(
-                    onClick = onOpenGuide,
-                    modifier = Modifier.testTag("transport_help_button"),
+                    onClick = onOpenAiQuickSheet,
+                    modifier = Modifier.testTag("transport_ai_button"),
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.HelpOutline,
-                        contentDescription = stringResource(R.string.action_help),
-                        tint = tokens.accentPrimary,
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = "Assistant IA rapide",
+                        tint = tokens.accentSecondary,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+
+                // Menu rapide studio (Qualité de vie & Live)
+                Box {
+                    IconButton(
+                        onClick = { showStudioMenu = true },
+                        modifier = Modifier.testTag("transport_menu_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "Menu studio",
+                            tint = tokens.textPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showStudioMenu,
+                        onDismissRequest = { showStudioMenu = false },
+                        containerColor = tokens.surfaceElevated,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Assistant IA rapide") },
+                            leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = tokens.accentSecondary) },
+                            onClick = { showStudioMenu = false; onOpenAiQuickSheet() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Variation musicale") },
+                            leadingIcon = { Icon(Icons.Filled.Shuffle, contentDescription = null, tint = tokens.accentPrimary) },
+                            onClick = { showStudioMenu = false; onVariation() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Humaniser le groove") },
+                            leadingIcon = { Icon(Icons.Filled.Grain, contentDescription = null, tint = tokens.accentWarning) },
+                            onClick = { showStudioMenu = false; onHumanize() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Style surprise") },
+                            leadingIcon = { Icon(Icons.Filled.Casino, contentDescription = null, tint = tokens.accentSecondary) },
+                            onClick = { showStudioMenu = false; onRandomStyle() },
+                        )
+                        HorizontalDivider(color = tokens.border)
+                        DropdownMenuItem(
+                            text = { Text("Dupliquer le pattern") },
+                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = tokens.textSecondary) },
+                            onClick = { showStudioMenu = false; onDuplicatePattern() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Capturer scène Live") },
+                            leadingIcon = { Icon(Icons.Filled.BookmarkAdd, contentDescription = null, tint = tokens.accentSuccess) },
+                            onClick = { showStudioMenu = false; onCaptureScene() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Tout démuter") },
+                            leadingIcon = { Icon(Icons.Filled.VolumeUp, contentDescription = null, tint = tokens.accentSuccess) },
+                            onClick = { showStudioMenu = false; onUnmuteAll() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("PANIC (couper audio)", color = tokens.accentDanger) },
+                            leadingIcon = { Icon(Icons.Filled.StopCircle, contentDescription = null, tint = tokens.accentDanger) },
+                            onClick = { showStudioMenu = false; onPanic() },
+                        )
+                        HorizontalDivider(color = tokens.border)
+                        DropdownMenuItem(
+                            text = { Text(if (floatingPlayerVisible) "Masquer lecteur flottant" else "Afficher lecteur flottant") },
+                            leadingIcon = {
+                                Icon(
+                                    if (floatingPlayerVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = null,
+                                    tint = tokens.accentPrimary,
+                                )
+                            },
+                            onClick = { showStudioMenu = false; onToggleFloatingPlayer() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export & MIDI") },
+                            leadingIcon = { Icon(Icons.Filled.FileDownload, contentDescription = null, tint = tokens.textSecondary) },
+                            onClick = { showStudioMenu = false; onOpenExport() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Diagnostic audio") },
+                            leadingIcon = { Icon(Icons.Filled.Speed, contentDescription = null, tint = tokens.textSecondary) },
+                            onClick = { showStudioMenu = false; onOpenDiagnostic() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Stabiliser la santé audio") },
+                            leadingIcon = { Icon(Icons.Filled.Healing, contentDescription = null, tint = tokens.accentWarning) },
+                            onClick = { showStudioMenu = false; onStabilizeAudio() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Guide rapide") },
+                            leadingIcon = { Icon(Icons.Filled.HelpOutline, contentDescription = null, tint = tokens.accentPrimary) },
+                            onClick = { showStudioMenu = false; onOpenGuide() },
+                        )
+                    }
                 }
             }
 

@@ -2,16 +2,20 @@ name: Build PulseForge APK
 
 on:
   push:
-    branches: [main, master]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-debug-apk:
-    name: Build Debug APK
+    name: Build & Test Debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -26,13 +30,27 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+      - name: Accept Android SDK licenses and ensure SDK packages
+        shell: bash
+        run: |
+          set +e
+          set +o pipefail
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          mkdir -p "$SDK_DIR/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n8933bad161af4178b1185d1a37fbf41ea5269c55\n" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" \
+            || sdkmanager "platform-tools" "build-tools;37.0.0" "platforms;android-37" \
+            || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-      - name: Restore debug keystore
+      - name: Restore and verify debug keystore
+        shell: bash
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -49,12 +67,48 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
 
-      - name: Make gradlew executable
-        run: chmod +x gradlew
+      - name: Ensure gradlew executable & fallback env
+        shell: bash
+        run: |
+          if [ -f gradlew ]; then
+            sed -i 's/\r$//' gradlew || true
+            chmod +x gradlew
+          fi
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Run unit tests & build Debug APK
+        shell: bash
+        run: |
+          GRADLE_CMD="gradle"
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            GRADLE_CMD="./gradlew"
+          fi
+          "$GRADLE_CMD" :app:testDebugUnitTest :app:assembleDebug \
+            --no-daemon \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --stacktrace
+
+      - name: Verify APK output & write summary
+        shell: bash
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$APK_PATH" ]; then
+            echo "APK missing or empty at $APK_PATH"
+            exit 1
+          fi
+          APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
+          APK_SHA=$(sha256sum "$APK_PATH" | cut -d' ' -f1)
+          {
+            echo "### PulseForge Debug APK prêt"
+            echo "- **Fichier** : \`$APK_PATH\`"
+            echo "- **Taille** : $APK_SIZE"
+            echo "- **SHA-256** : \`$APK_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4

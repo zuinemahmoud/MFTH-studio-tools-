@@ -172,12 +172,12 @@ object MidiFileCodec {
         require(data.size >= 14) { "Fichier MIDI trop court ou invalide." }
         val headerTag = String(data, 0, 4, Charsets.US_ASCII)
         require(headerTag == "MThd") { "En-tête MThd manquant (pas un fichier .mid valide)." }
-        val headerLen = readInt32(data, 4)
-        val trackCount = readInt16(data, 10)
+        val headerLen = readInt32(data, 4).coerceAtLeast(6)
+        val trackCount = readInt16(data, 10).coerceIn(0, 64)
         val division = readInt16(data, 12).coerceAtLeast(24)
         val ticksPerStep = (division / 4.0).coerceAtLeast(6.0)
 
-        var pos = 8 + headerLen
+        var pos = (8L + headerLen.toLong()).coerceAtMost(data.size.toLong()).toInt()
         var parsedBpm: Int? = null
         val drumHits = mutableListOf<Triple<Int, Int, Float>>()
         val bassMap = mutableMapOf<Int, BassStep>()
@@ -187,11 +187,12 @@ object MidiFileCodec {
         val gmReverse = GM_DRUM_MAP.withIndex().associate { (i, n) -> n to i }
 
         for (t in 0 until trackCount) {
-            if (pos + 8 > data.size) break
+            if (pos < 0 || pos + 8 > data.size) break
             val tag = String(data, pos, 4, Charsets.US_ASCII)
             val len = readInt32(data, pos + 4)
+            if (len < 0) break
             pos += 8
-            val end = (pos + len).coerceAtMost(data.size)
+            val end = (pos.toLong() + len.toLong()).coerceAtMost(data.size.toLong()).toInt()
             if (tag != "MTrk") {
                 pos = end
                 continue
@@ -211,6 +212,10 @@ object MidiFileCodec {
                     cur++
                     if (status < 0xF0) runningStatus = status
                 } else {
+                    if (runningStatus == 0) {
+                        cur++
+                        continue
+                    }
                     status = runningStatus
                 }
                 when {
@@ -219,7 +224,7 @@ object MidiFileCodec {
                         val metaType = data[cur++].toInt() and 0xFF
                         val (metaLen, dataStart) = readVarLen(data, cur, end)
                         cur = dataStart
-                        val mLen = metaLen.toInt()
+                        val mLen = metaLen.coerceIn(0L, (end - cur).toLong()).toInt()
                         if (metaType == 0x51 && mLen == 3 && cur + 3 <= end) {
                             val us = ((data[cur].toInt() and 0xFF) shl 16) or
                                 ((data[cur + 1].toInt() and 0xFF) shl 8) or
@@ -230,7 +235,8 @@ object MidiFileCodec {
                     }
                     status == 0xF0 || status == 0xF7 -> {
                         val (sysLen, dataStart) = readVarLen(data, cur, end)
-                        cur = (dataStart + sysLen.toInt()).coerceAtMost(end)
+                        val sLen = sysLen.coerceIn(0L, (end - dataStart).toLong()).toInt()
+                        cur = (dataStart + sLen).coerceAtMost(end)
                     }
                     else -> {
                         val type = status and 0xF0

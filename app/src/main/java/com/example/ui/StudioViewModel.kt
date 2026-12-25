@@ -11,11 +11,14 @@ import com.example.ai.AiHistoryItem
 import com.example.ai.AiPlanResult
 import com.example.ai.AiProviderConfig
 import com.example.ai.AiProviderType
+import com.example.ai.AiQuickAction
+import com.example.ai.AiQuickActionsCatalog
 import com.example.ai.ApiKeyVault
 import com.example.ai.CatalogModelFile
 import com.example.ai.DeviceAiCapability
 import com.example.ai.DeviceCapabilityInspector
 import com.example.ai.HfRepoSummary
+import com.example.ai.InstantLiveMacro
 import com.example.ai.InstalledLocalModel
 import com.example.ai.LanAiEngine
 import com.example.ai.LanProbeResult
@@ -48,6 +51,7 @@ import com.example.export.WavEncoder
 import com.example.live.LivePerformanceFx
 import com.example.live.LiveScene
 import com.example.live.LiveSceneController
+import com.example.live.StudioQuickTransforms
 import com.example.midi.AndroidMidiController
 import com.example.midi.MidiControllerState
 import com.example.midi.MidiTargetInstrument
@@ -107,6 +111,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -181,6 +186,11 @@ data class StudioUiState(
     val isExporting: Boolean = false,
     val exportProgress: Float = 0f,
     val lastExportSummary: String? = null,
+    val showAiQuickSheet: Boolean = false,
+    val aiAutoApplyQuickActions: Boolean = false,
+    val floatingPlayerVisible: Boolean = true,
+    val floatingPlayerExpanded: Boolean = false,
+    val speedDialOpen: Boolean = false,
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -234,45 +244,55 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun observeProjectsAndSettings() {
         viewModelScope.launch {
-            repository.projects.collect { list ->
-                _uiState.update { it.copy(projects = list) }
-            }
+            repository.projects
+                .catch { _messages.tryEmit("Avertissement : lecture des projets interrompue.") }
+                .collect { list ->
+                    _uiState.update { it.copy(projects = list) }
+                }
         }
         viewModelScope.launch {
-            settingsStore.settings.collect { s ->
-                val provider = AiProviderType.fromId(s.aiProviderId)
-                val mask = if (provider in setOf(AiProviderType.GEMINI_COMPAT, AiProviderType.OPENAI_COMPAT)) {
-                    apiKeyVault.maskedPreview(provider.id)
-                } else null
-                val hfMask = apiKeyVault.maskedPreview(HF_TOKEN_KEY)
-                _uiState.update { it.copy(settings = s, aiMaskedKey = mask, hfTokenMasked = hfMask) }
-            }
+            settingsStore.settings
+                .catch { /* Conserve les paramètres par défaut en cas d'erreur DataStore */ }
+                .collect { s ->
+                    val provider = AiProviderType.fromId(s.aiProviderId)
+                    val mask = if (provider in setOf(AiProviderType.GEMINI_COMPAT, AiProviderType.OPENAI_COMPAT)) {
+                        runCatching { apiKeyVault.maskedPreview(provider.id) }.getOrNull()
+                    } else null
+                    val hfMask = runCatching { apiKeyVault.maskedPreview(HF_TOKEN_KEY) }.getOrNull()
+                    _uiState.update { it.copy(settings = s, aiMaskedKey = mask, hfTokenMasked = hfMask) }
+                }
         }
         viewModelScope.launch {
-            sampleLibrary.samples.collect { list ->
-                _uiState.update { it.copy(librarySamples = list) }
-            }
+            sampleLibrary.samples
+                .catch { /* Garde la liste actuelle */ }
+                .collect { list ->
+                    _uiState.update { it.copy(librarySamples = list) }
+                }
         }
         viewModelScope.launch {
-            sampleLibrary.credits.collect { list ->
-                _uiState.update { it.copy(libraryCredits = list) }
-            }
+            sampleLibrary.credits
+                .catch { /* Garde les crédits actuels */ }
+                .collect { list ->
+                    _uiState.update { it.copy(libraryCredits = list) }
+                }
         }
     }
 
     private fun observeSongAdvancement() {
         viewModelScope.launch {
-            audioEngine.stats.collect { st ->
-                val count = st.patternAdvanceCount
-                if (count > lastAdvanceSeen) {
-                    lastAdvanceSeen = count
-                    handleBarCompleted()
+            audioEngine.stats
+                .catch { /* Ignore transient stats error */ }
+                .collect { st ->
+                    val count = st.patternAdvanceCount
+                    if (count > lastAdvanceSeen) {
+                        lastAdvanceSeen = count
+                        handleBarCompleted()
+                    }
+                    if (st.isPlaying && st.currentStep != lastAutoStepSeen && st.currentStep >= 0) {
+                        lastAutoStepSeen = st.currentStep
+                        applyAutomationForStep(st.currentStep)
+                    }
                 }
-                if (st.isPlaying && st.currentStep != lastAutoStepSeen && st.currentStep >= 0) {
-                    lastAutoStepSeen = st.currentStep
-                    applyAutomationForStep(st.currentStep)
-                }
-            }
         }
     }
 
@@ -293,23 +313,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun bootstrapSession() {
         viewModelScope.launch {
-            val s = settingsStore.settings.first()
-            audioEngine.setBufferFrames(s.bufferFrames)
-            audioEngine.setLowLatencyMode(s.lowLatencyMode)
+            try {
+                val s = runCatching { settingsStore.settings.first() }.getOrDefault(StudioSettings())
+                audioEngine.setBufferFrames(s.bufferFrames)
+                audioEngine.setLowLatencyMode(s.lowLatencyMode)
 
-            val existingId = s.lastProjectId
-            val loaded = if (existingId != null) repository.loadProject(existingId) else null
-            val firstFromDb = loaded ?: repository.projects.first().firstOrNull()?.let { repository.loadProject(it.id) }
-            val project = firstFromDb ?: repository.ensureStarterProject()
+                val existingId = s.lastProjectId
+                val loaded = if (existingId != null) runCatching { repository.loadProject(existingId) }.getOrNull() else null
+                val firstFromDb = loaded ?: runCatching {
+                    repository.projects.first().firstOrNull()?.let { repository.loadProject(it.id) }
+                }.getOrNull()
+                val project = firstFromDb ?: repository.ensureStarterProject()
 
-            settingsStore.setLastProjectId(project.id)
-            applyProjectToEngine(project, reloadKit = true)
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    project = project,
-                    settings = s,
+                runCatching { settingsStore.setLastProjectId(project.id) }
+                applyProjectToEngine(project, reloadKit = true)
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        project = project,
+                        settings = s,
+                    )
+                }
+            } catch (t: Throwable) {
+                val fallback = runCatching { repository.ensureStarterProject() }.getOrDefault(
+                    ProjectState(id = "fallback", name = "PulseForge"),
                 )
+                applyProjectToEngine(fallback, reloadKit = true)
+                _uiState.update { it.copy(isLoading = false, project = fallback) }
+                _messages.tryEmit("Session restaurée en mode sans échec.")
             }
         }
     }
@@ -1735,7 +1766,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isAiBusy = false) }
     }
 
-    fun sendAiPrompt(prompt: String) {
+    fun sendAiPrompt(
+        prompt: String,
+        autoApplyWhenReady: Boolean = false,
+        enrichWithContext: Boolean = false,
+        overrideMode: MicroScoreMode? = null,
+    ) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
         val proj = _uiState.value.project
@@ -1749,12 +1785,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             synthPresetId = proj.synthParams.presetId,
             patternLengthSteps = proj.activePattern?.safeLength ?: 16,
         )
-        val cfg = currentAiConfig()
+        val effectivePrompt = if (enrichWithContext) {
+            AiQuickActionsCatalog.buildContextualPrompt(clean, ctx)
+        } else {
+            clean
+        }
+        val baseCfg = currentAiConfig()
+        val cfg = if (overrideMode != null) baseCfg.copy(microScoreMode = overrideMode) else baseCfg
         aiGenerationJob?.cancel()
         _uiState.update { it.copy(isAiBusy = true, pendingAiPlan = null) }
         aiGenerationJob = viewModelScope.launch {
             try {
-                val result = aiEngine.generatePlan(clean, ctx, cfg)
+                val result = aiEngine.generatePlan(effectivePrompt, ctx, cfg)
                 _uiState.update {
                     it.copy(
                         isAiBusy = false,
@@ -1762,11 +1804,170 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         pendingAiPrompt = clean,
                     )
                 }
+                if (autoApplyWhenReady && result.errorMessage == null && result.actions.isNotEmpty()) {
+                    applyPendingAiPlan()
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 _uiState.update { it.copy(isAiBusy = false) }
                 throw e
+            } catch (t: Throwable) {
+                val errPlan = AiPlanResult(
+                    summary = "Erreur inattendue lors de la génération IA.",
+                    actions = emptyList(),
+                    sourceLabel = cfg.provider.label,
+                    usedFallback = false,
+                    errorMessage = t.localizedMessage?.take(180) ?: "Erreur réseau ou moteur IA.",
+                )
+                _uiState.update {
+                    it.copy(
+                        isAiBusy = false,
+                        pendingAiPlan = errPlan,
+                        pendingAiPrompt = clean,
+                    )
+                }
             }
         }
+    }
+
+    /**
+     * Génère immédiatement un plan musical 100% local (hors-ligne) à partir du dernier prompt
+     * ou d'une intention par défaut — utile comme secours instantané sans réseau.
+     */
+    fun generateOfflineRescuePlan(promptOverride: String? = null) {
+        val raw = promptOverride ?: _uiState.value.pendingAiPrompt.ifBlank { "Compose un groove équilibré et entraînant" }
+        val proj = _uiState.value.project
+        val ctx = StudioAiContext(
+            bpm = proj.bpm,
+            swingPercent = proj.swingPercent,
+            kitId = proj.kitType.id,
+            rootNote = proj.bassParams.rootNote,
+            scaleId = proj.bassParams.scale.id,
+            bassPresetId = proj.bassParams.presetId,
+            synthPresetId = proj.synthParams.presetId,
+            patternLengthSteps = proj.activePattern?.safeLength ?: 16,
+        )
+        val offlinePlan = com.example.ai.OfflineMusicalFallback.generatePlan(
+            prompt = raw,
+            context = ctx,
+            reason = "Génération hors-ligne instantanée",
+        )
+        _uiState.update {
+            it.copy(
+                isAiBusy = false,
+                pendingAiPlan = offlinePlan,
+                pendingAiPrompt = raw,
+            )
+        }
+    }
+
+    /**
+     * Stabilise la santé audio en 1 clic (efface le clip, réinitialise les xruns et augmente le buffer si saturé).
+     */
+    fun stabilizeAudioHealth() {
+        val currentStats = audioStats.value
+        audioEngine.clearClipIndicator()
+        audioEngine.resetUnderrunCounter()
+        val master = _uiState.value.project.masterGain
+        if (currentStats.isClipping && master > 0.82f) {
+            setMasterGain(0.82f)
+        }
+        val curBuf = _uiState.value.settings.bufferFrames
+        if (currentStats.underrunCount >= 3 && curBuf < 512) {
+            setBufferFrames(512)
+            _messages.tryEmit("Audio stabilisé : buffer porté à 512 frames et clip effacé.")
+        } else {
+            _messages.tryEmit("Santé audio optimisée (clip et compteurs xruns réinitialisés).")
+        }
+    }
+
+    fun triggerQuickAiAction(action: AiQuickAction, autoApply: Boolean = _uiState.value.aiAutoApplyQuickActions) {
+        sendAiPrompt(
+            prompt = action.prompt,
+            autoApplyWhenReady = autoApply,
+            enrichWithContext = true,
+            overrideMode = action.recommendedMode,
+        )
+    }
+
+    fun setShowAiQuickSheet(show: Boolean) {
+        _uiState.update { it.copy(showAiQuickSheet = show, speedDialOpen = false) }
+    }
+
+    fun setAiAutoApplyQuickActions(enabled: Boolean) {
+        _uiState.update { it.copy(aiAutoApplyQuickActions = enabled) }
+    }
+
+    fun setFloatingPlayerVisible(visible: Boolean) {
+        _uiState.update { it.copy(floatingPlayerVisible = visible) }
+    }
+
+    fun setFloatingPlayerExpanded(expanded: Boolean) {
+        _uiState.update { it.copy(floatingPlayerExpanded = expanded) }
+    }
+
+    fun setSpeedDialOpen(open: Boolean) {
+        _uiState.update { it.copy(speedDialOpen = open) }
+    }
+
+    fun nudgeBpm(delta: Int) {
+        setBpm(_uiState.value.project.bpm + delta)
+    }
+
+    fun unmuteAll() {
+        restorePerfMasterSlotIfNeeded()
+        commitProjectChange("Tout démuter") { proj ->
+            StudioQuickTransforms.unmuteAll(proj)
+        }
+        _uiState.update { it.copy(activePerformanceFxId = null) }
+        _messages.tryEmit("Tous les bus et pads sont réactivés.")
+    }
+
+    fun humanizeActivePattern() {
+        commitProjectChange("Humaniser le groove") { proj ->
+            StudioQuickTransforms.humanizeActivePattern(proj)
+        }
+        _messages.tryEmit("Groove humanisé (vélocités et micro-décalages).")
+    }
+
+    fun duplicateActivePatternAndSwitch() {
+        val currentId = _uiState.value.project.activePatternId
+        duplicatePattern(currentId)
+        _messages.tryEmit("Pattern actif dupliqué.")
+    }
+
+    fun quickCaptureNextEmptyScene() {
+        val state = _uiState.value
+        val nextIdx = StudioQuickTransforms.findNextCaptureSceneIndex(
+            scenes = state.project.liveScenes,
+            activeSceneIndex = state.activeLiveSceneIndex,
+        )
+        captureLiveScene(nextIdx)
+    }
+
+    fun clearLivePerformanceFx() {
+        restorePerfMasterSlotIfNeeded()
+        _uiState.update { it.copy(activePerformanceFxId = null) }
+        _messages.tryEmit("FX de performance désactivés.")
+    }
+
+    fun applyRandomStyle() {
+        val currentId = _uiState.value.activeStyleId
+        val candidates = StyleTemplates.allStyles.filter { it.id != currentId }.ifEmpty { StyleTemplates.allStyles }
+        val chosen = candidates.random()
+        applyStyleTemplate(chosen, autoPlay = audioStats.value.isPlaying)
+    }
+
+    fun applyInstantLiveMacro(macro: InstantLiveMacro) {
+        if (macro == InstantLiveMacro.DROP || macro == InstantLiveMacro.BALANCE) {
+            restorePerfMasterSlotIfNeeded()
+        }
+        commitProjectChange("Macro : ${macro.label}") { proj ->
+            StudioQuickTransforms.applyInstantMacro(proj, macro)
+        }
+        if (macro == InstantLiveMacro.DROP || macro == InstantLiveMacro.BALANCE) {
+            _uiState.update { it.copy(activePerformanceFxId = null) }
+        }
+        _messages.tryEmit("${macro.label} : ${macro.description}")
     }
 
     fun applyPendingAiPlan() {
