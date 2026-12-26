@@ -67,6 +67,7 @@ import com.example.midi.ParsedMidiEvent
 import com.example.library.AndroidAudioDecoder
 import com.example.library.AudioSampleProcessor
 import com.example.library.CreditItem
+import com.example.library.FactorySamplePack
 import com.example.library.MicRecorder
 import com.example.library.SampleCategory
 import com.example.library.SampleDownloader
@@ -139,6 +140,13 @@ enum class StudioDestination {
     EXPORT_MIDI,
     DIAGNOSTIC,
 }
+
+data class AudioHealthSnapshot(
+    val isPlaying: Boolean = false,
+    val isClipping: Boolean = false,
+    val underrunCount: Int = 0,
+    val highCpu: Boolean = false,
+)
 
 data class StudioUiState(
     val isLoading: Boolean = true,
@@ -242,6 +250,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     val audioStats: StateFlow<AudioEngineStats> = audioEngine.stats
 
+    private val _isPlayingFlow = MutableStateFlow(false)
+    val isPlayingFlow: StateFlow<Boolean> = _isPlayingFlow.asStateFlow()
+
+    private val _audioHealthSnapshot = MutableStateFlow(AudioHealthSnapshot())
+    val audioHealthSnapshot: StateFlow<AudioHealthSnapshot> = _audioHealthSnapshot.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
@@ -312,6 +326,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun observeSongAdvancement() {
         viewModelScope.launch {
             audioEngine.stats.collect { st ->
+                if (_isPlayingFlow.value != st.isPlaying) {
+                    _isPlayingFlow.value = st.isPlaying
+                }
+                val highCpu = st.cpuLoadPercent > 65f
+                val prev = _audioHealthSnapshot.value
+                if (prev.isPlaying != st.isPlaying ||
+                    prev.isClipping != st.isClipping ||
+                    prev.underrunCount != st.underrunCount ||
+                    prev.highCpu != highCpu
+                ) {
+                    _audioHealthSnapshot.value = AudioHealthSnapshot(
+                        isPlaying = st.isPlaying,
+                        isClipping = st.isClipping,
+                        underrunCount = st.underrunCount,
+                        highCpu = highCpu,
+                    )
+                }
                 val count = st.patternAdvanceCount
                 if (count > lastAdvanceSeen) {
                     lastAdvanceSeen = count
@@ -364,6 +395,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         settings = s,
                     )
                 }
+                seedFactorySamplePackIfNeeded()
             } catch (t: Throwable) {
                 val fallback = runCatching { repository.ensureStarterProject() }.getOrDefault(
                     ProjectState(id = "fallback", name = "PulseForge"),
@@ -371,6 +403,37 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 applyProjectToEngine(fallback, reloadKit = true)
                 _uiState.update { it.copy(isLoading = false, project = fallback) }
                 _messages.tryEmit("Session restaurée en mode sans échec.")
+                seedFactorySamplePackIfNeeded()
+            }
+        }
+    }
+
+    private fun seedFactorySamplePackIfNeeded() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val existing = sampleLibrary.samples.first()
+                if (existing.any { it.tags.contains(FactorySamplePack.PACK_TAG) }) return@launch
+                val targetSr = audioEngine.currentSampleRate
+                val generated = FactorySamplePack.generateAll(targetSr)
+                generated.forEach { sample ->
+                    val spec = sample.spec
+                    sampleLibrary.saveSamplePcm(
+                        name = spec.name,
+                        pcm = sample.pcm,
+                        sampleRate = sample.sampleRate,
+                        category = spec.category,
+                        source = SampleSource.FACTORY,
+                        license = SampleLicense.CC0,
+                        author = FactorySamplePack.AUTHOR,
+                        sourceUrl = "",
+                        bpm = spec.bpm,
+                        musicalKey = spec.musicalKey,
+                        tags = "${spec.tags} ${FactorySamplePack.PACK_TAG}",
+                    )
+                }
+                _messages.tryEmit("Bibliothèque d'usine prête (${generated.size} sons WAV).")
+            } catch (_: Throwable) {
+                // Ne bloque jamais l'application en cas d'erreur de génération disque
             }
         }
     }
@@ -1017,6 +1080,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resetUnderruns() {
         audioEngine.resetUnderrunCounter()
+    }
+
+    fun exactStepPosition(): Double = audioEngine.exactStepPosition()
+
+    fun setTestSineEnabled(enabled: Boolean) {
+        audioEngine.setTestSineEnabled(enabled)
     }
 
     fun setShowGuide(show: Boolean) {

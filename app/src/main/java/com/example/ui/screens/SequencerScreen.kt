@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,16 +43,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -67,8 +76,14 @@ import com.example.sequencer.PatternData
 import com.example.sequencer.StepData
 import com.example.sequencer.TimeSignature
 import com.example.ui.theme.PulseForgeTheme
+import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 
+/**
+ * Séquenceur polyrythmique dessiné entièrement en Canvas (1 Canvas par ligne de piste
+ * au lieu de 16 composables par piste) avec tête de lecture lue en phase de dessin
+ * pour garantir 0 recomposition globale pendant la lecture.
+ */
 @Composable
 fun SequencerScreen(
     pattern: PatternData,
@@ -94,6 +109,8 @@ fun SequencerScreen(
     onClearPattern: () -> Unit,
     onEditPad: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    isPlaying: Boolean = currentStep >= 0,
+    exactStepProvider: (() -> Double)? = null,
 ) {
     val tokens = PulseForgeTheme.tokens
     var pageIndex by remember { mutableIntStateOf(0) }
@@ -107,8 +124,20 @@ fun SequencerScreen(
     val safePage = pageIndex.coerceIn(0, totalPages - 1)
     val startStep = safePage * pageSize
     val endStep = (startStep + pageSize).coerceAtMost(MAX_STEPS)
+    val stepCount = (endStep - startStep).coerceAtLeast(1)
     val bankOffset = activeBank * PADS_PER_BANK
-    val visiblePads = (bankOffset until bankOffset + PADS_PER_BANK).toList()
+    val visiblePads = remember(bankOffset) { (bankOffset until bankOffset + PADS_PER_BANK).toList() }
+
+    // Horloge draw-only partagée pour la tête de lecture Canvas
+    val playheadFrameTick = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(isPlaying, exactStepProvider) {
+        if (!isPlaying || exactStepProvider == null) return@LaunchedEffect
+        while (isActive) {
+            withFrameNanos { ns ->
+                playheadFrameTick.longValue = ns
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -175,7 +204,7 @@ fun SequencerScreen(
             }
         }
 
-        // Outils piste sélectionnée (Copier, Coller, Dupliquer, Décaler, Inverser, Vider)
+        // Outils piste sélectionnée
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -252,49 +281,68 @@ fun SequencerScreen(
             }
         }
 
-        // En-tête numéros de pas
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        // En-tête numéros de pas (sans recomposition de la tête de lecture via Canvas)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 2.dp),
         ) {
-            Spacer(modifier = Modifier.width(86.dp))
-            Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                val spb = pattern.timeSignature.stepsPerBeat
-                for (s in startStep until endStep) {
-                    val isBeat = s % spb == 0
-                    val isPlayhead = currentStep == s
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(18.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(
-                                when {
-                                    isPlayhead -> tokens.accentPrimary
-                                    isBeat -> tokens.surfaceHighest
-                                    else -> Color.Transparent
-                                },
-                            ),
-                    ) {
-                        Text(
-                            text = "${s + 1}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isBeat || isPlayhead) FontWeight.Bold else FontWeight.Normal,
-                            color = when {
-                                isPlayhead -> tokens.background
-                                isBeat -> tokens.textPrimary
-                                else -> tokens.textMuted
-                            },
-                        )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.width(86.dp))
+                Box(modifier = Modifier.weight(1f).height(20.dp)) {
+                    Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val spb = pattern.timeSignature.stepsPerBeat
+                        for (s in startStep until endStep) {
+                            val isBeat = s % spb == 0
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (isBeat) tokens.surfaceHighest else Color.Transparent),
+                            ) {
+                                Text(
+                                    text = "${s + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isBeat) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isBeat) tokens.textPrimary else tokens.textMuted,
+                                )
+                            }
+                        }
+                    }
+                    // Curseur tête de lecture en phase draw
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val stepIdx = if (exactStepProvider != null && isPlaying) {
+                            val _tick = playheadFrameTick.longValue
+                            val exact = exactStepProvider()
+                            val wrapped = ((exact % pattern.safeLength) + pattern.safeLength) % pattern.safeLength
+                            wrapped.toInt()
+                        } else {
+                            currentStep
+                        }
+                        if (stepIdx in startStep until endStep) {
+                            val cellW = size.width / stepCount.toFloat()
+                            val x = (stepIdx - startStep) * cellW
+                            drawRoundRect(
+                                color = tokens.accentPrimary.copy(alpha = 0.35f),
+                                topLeft = Offset(x, 0f),
+                                size = Size(cellW, size.height),
+                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                            )
+                            drawRoundRect(
+                                color = tokens.accentPrimary,
+                                topLeft = Offset(x, size.height - 3.dp.toPx()),
+                                size = Size(cellW, 3.dp.toPx()),
+                                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Lignes de pistes polyrythmiques
+        // Lignes de pistes polyrythmiques — chaque grille rendue en 1 seul Canvas
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier
@@ -307,7 +355,7 @@ fun SequencerScreen(
                 val color = tokens.padColors.getOrElse(padIndex) { tokens.accentPrimary }
                 val isSelected = padIndex == selectedPadIndex
 
-                SequencerTrackRow(
+                SequencerTrackRowCanvas(
                     padIndex = padIndex,
                     shortName = pad?.shortName ?: "P${padIndex + 1}",
                     trackLength = track.safeLength,
@@ -316,9 +364,12 @@ fun SequencerScreen(
                     isSelected = isSelected,
                     isMuted = pad?.muted == true,
                     startStep = startStep,
-                    endStep = endStep,
+                    stepCount = stepCount,
                     stepsPerBeat = pattern.timeSignature.stepsPerBeat,
-                    currentStep = if (currentStep >= 0) currentStep % track.safeLength else -1,
+                    fallbackCurrentStep = if (currentStep >= 0) currentStep % track.safeLength else -1,
+                    isPlaying = isPlaying,
+                    exactStepProvider = exactStepProvider,
+                    playheadFrameTick = { playheadFrameTick.longValue },
                     steps = track.steps,
                     detailMode = detailMode,
                     onSelectTrack = { onSelectPad(padIndex) },
@@ -371,7 +422,7 @@ fun SequencerScreen(
 }
 
 @Composable
-private fun SequencerTrackRow(
+private fun SequencerTrackRowCanvas(
     padIndex: Int,
     shortName: String,
     trackLength: Int,
@@ -380,9 +431,12 @@ private fun SequencerTrackRow(
     isSelected: Boolean,
     isMuted: Boolean,
     startStep: Int,
-    endStep: Int,
+    stepCount: Int,
     stepsPerBeat: Int,
-    currentStep: Int,
+    fallbackCurrentStep: Int,
+    isPlaying: Boolean,
+    exactStepProvider: (() -> Double)?,
+    playheadFrameTick: () -> Long,
     steps: List<StepData>,
     detailMode: Boolean,
     onSelectTrack: () -> Unit,
@@ -394,9 +448,15 @@ private fun SequencerTrackRow(
 ) {
     val tokens = PulseForgeTheme.tokens
     val polyDiff = trackLength != patternLength
-
-    // État du balayage horizontal pour peindre/effacer plusieurs pas d'un geste
     var paintTargetValue by remember { mutableStateOf<Boolean?>(null) }
+
+    val bgOff = tokens.surfaceElevated
+    val bgBeat = tokens.surfaceHighest
+    val bgOut = tokens.background.copy(alpha = 0.55f)
+    val borderNorm = tokens.border
+    val borderOut = tokens.border.copy(alpha = 0.35f)
+    val playheadColor = tokens.textPrimary
+    val badgeBg = tokens.background
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -444,7 +504,7 @@ private fun SequencerTrackRow(
             }
             IconButton(
                 onClick = onEditPad,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.minimumInteractiveComponentSize().size(28.dp),
             ) {
                 Icon(
                     Icons.Filled.Tune,
@@ -455,17 +515,30 @@ private fun SequencerTrackRow(
             }
         }
 
-        // Cellules de pas
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        // Grille complète des pas dessinée en 1 seul Canvas (0 composable par case)
+        val rowCd = "Grille séquenceur $shortName"
+        Canvas(
             modifier = Modifier
                 .weight(1f)
-                .pointerInput(startStep, endStep, padIndex, detailMode) {
+                .height(38.dp)
+                .semantics { contentDescription = rowCd }
+                .testTag("seq_row_canvas_$padIndex")
+                .pointerInput(startStep, stepCount, trackLength, padIndex, detailMode, steps) {
+                    detectTapGestures { offset ->
+                        val cellW = size.width.toFloat() / stepCount.coerceAtLeast(1)
+                        val rel = (offset.x / cellW).toInt().coerceIn(0, stepCount - 1)
+                        val s = startStep + rel
+                        if (s < trackLength) {
+                            onSelectTrack()
+                            if (detailMode) onOpenStepDetail(s) else onToggleStep(s)
+                        }
+                    }
+                }
+                .pointerInput(startStep, stepCount, trackLength, padIndex, detailMode) {
                     if (!detailMode) {
                         detectHorizontalDragGestures(
                             onDragStart = { offset ->
-                                val stepCount = (endStep - startStep).coerceAtLeast(1)
-                                val cellW = size.width.toFloat() / stepCount
+                                val cellW = size.width.toFloat() / stepCount.coerceAtLeast(1)
                                 val rel = (offset.x / cellW).toInt().coerceIn(0, stepCount - 1)
                                 val s = startStep + rel
                                 if (s < trackLength) {
@@ -478,8 +551,7 @@ private fun SequencerTrackRow(
                             onDragCancel = { paintTargetValue = null },
                             onHorizontalDrag = { change, _ ->
                                 val target = paintTargetValue ?: return@detectHorizontalDragGestures
-                                val stepCount = (endStep - startStep).coerceAtLeast(1)
-                                val cellW = size.width.toFloat() / stepCount
+                                val cellW = size.width.toFloat() / stepCount.coerceAtLeast(1)
                                 val rel = (change.position.x / cellW).toInt().coerceIn(0, stepCount - 1)
                                 val s = startStep + rel
                                 if (s < trackLength) {
@@ -490,61 +562,78 @@ private fun SequencerTrackRow(
                     }
                 },
         ) {
-            for (s in startStep until endStep) {
+            val gap = 2.dp.toPx()
+            val radius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+            val cellW = ((size.width - gap * (stepCount - 1)) / stepCount).coerceAtLeast(2f)
+            val cellH = size.height
+
+            // Lecture de la tête de lecture uniquement en phase draw
+            val playStep = if (exactStepProvider != null && isPlaying) {
+                val _tick = playheadFrameTick()
+                val exact = exactStepProvider()
+                val wrapped = ((exact % trackLength) + trackLength) % trackLength
+                wrapped.toInt()
+            } else {
+                fallbackCurrentStep
+            }
+
+            for (i in 0 until stepCount) {
+                val s = startStep + i
+                val x = i * (cellW + gap)
                 val outOfTrack = s >= trackLength
-                val st = steps.getOrNull(s) ?: StepData(index = s)
+                val st = if (!outOfTrack) steps.getOrNull(s) else null
+                val active = st?.active == true
                 val isBeat = s % stepsPerBeat == 0
-                val isCurrent = !outOfTrack && currentStep == s
-                val stepCd = stringResource(
-                    R.string.cd_step,
-                    shortName,
-                    s + 1,
-                    stringResource(if (st.active) R.string.cd_step_on else R.string.cd_step_off),
+                val isCurrent = !outOfTrack && playStep == s
+
+                val fillColor = when {
+                    outOfTrack -> bgOut
+                    active -> color.copy(alpha = (0.38f + (st?.velocity ?: 0.85f) * 0.62f).coerceIn(0.38f, 1f))
+                    isBeat -> bgBeat
+                    else -> bgOff
+                }
+                drawRoundRect(
+                    color = fillColor,
+                    topLeft = Offset(x, 0f),
+                    size = Size(cellW, cellH),
+                    cornerRadius = radius,
                 )
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(
-                            when {
-                                outOfTrack -> tokens.background.copy(alpha = 0.55f)
-                                st.active -> color.copy(alpha = (0.35f + st.velocity * 0.65f).coerceIn(0.35f, 1f))
-                                isBeat -> tokens.surfaceHighest
-                                else -> tokens.surfaceElevated
-                            },
-                        )
-                        .border(
-                            width = if (isCurrent) 2.dp else 1.dp,
-                            color = when {
-                                isCurrent -> tokens.textPrimary
-                                outOfTrack -> tokens.border.copy(alpha = 0.35f)
-                                st.active -> color
-                                else -> tokens.border
-                            },
-                            shape = RoundedCornerShape(5.dp),
-                        )
-                        .clickable(enabled = !outOfTrack) {
-                            onSelectTrack()
-                            if (detailMode) onOpenStepDetail(s) else onToggleStep(s)
+
+                val strokeColor = when {
+                    isCurrent -> playheadColor
+                    outOfTrack -> borderOut
+                    active -> color
+                    else -> borderNorm
+                }
+                drawRoundRect(
+                    color = strokeColor,
+                    topLeft = Offset(x, 0f),
+                    size = Size(cellW, cellH),
+                    cornerRadius = radius,
+                    style = Stroke(width = if (isCurrent) 2.dp.toPx() else 1.dp.toPx()),
+                )
+
+                // Indicateur compact ratchet / probabilité (point(s) en phase draw, zéro Text composable)
+                if (!outOfTrack && active && st != null) {
+                    if (st.ratchet > 1) {
+                        val dots = st.ratchet.coerceAtMost(4)
+                        val dotR = 2.dp.toPx()
+                        val totalW = dots * (dotR * 2f + 1.5.dp.toPx()) - 1.5.dp.toPx()
+                        val startX = x + (cellW - totalW) * 0.5f + dotR
+                        val cy = cellH * 0.5f
+                        for (d in 0 until dots) {
+                            drawCircle(
+                                color = badgeBg,
+                                radius = dotR,
+                                center = Offset(startX + d * (dotR * 2f + 1.5.dp.toPx()), cy),
+                            )
                         }
-                        .semantics { contentDescription = stepCd }
-                        .testTag("step_${padIndex}_$s"),
-                ) {
-                    if (!outOfTrack && st.active && st.ratchet > 1) {
-                        Text(
-                            text = "${st.ratchet}x",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.background,
-                        )
-                    } else if (!outOfTrack && st.active && st.probability < 0.99f) {
-                        Text(
-                            text = "?",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.background,
+                    } else if (st.probability < 0.99f) {
+                        drawCircle(
+                            color = badgeBg,
+                            radius = 3.dp.toPx(),
+                            center = Offset(x + cellW * 0.5f, cellH * 0.5f),
+                            style = Stroke(width = 1.5.dp.toPx()),
                         )
                     }
                 }

@@ -3,8 +3,9 @@ package com.example.audio
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * File de commandes SPSC (Single-Producer / Single-Consumer) sans verrou ni allocation.
- * Pré-alloue un tableau fixe d'objets commandes réutilisés en boucle.
+ * File de commandes MPSC (Multi-Producer / Single-Consumer) sans allocation :
+ * - Producteurs (UI, MIDI, background) sérialisés entre eux sans bloquer le thread audio.
+ * - Consommateur (thread audio uniquement) 100 % lock-free et wait-free.
  */
 class LockFreeCommandQueue(capacity: Int = 512) {
     enum class Type {
@@ -26,6 +27,7 @@ class LockFreeCommandQueue(capacity: Int = 512) {
         CLEAR_CLIP,
         RESET_UNDERRUNS,
         PREVIEW_SAMPLE,
+        SET_TEST_SINE,
     }
 
     class Command {
@@ -35,32 +37,33 @@ class LockFreeCommandQueue(capacity: Int = 512) {
         @JvmField var floatArg2: Float = 0f
     }
 
-    private val size: Int = if (capacity and (capacity - 1) == 0) capacity else 512
+    private val size: Int = if (capacity > 0 && (capacity and (capacity - 1)) == 0) capacity else 512
     private val mask: Int = size - 1
     private val buffer: Array<Command> = Array(size) { Command() }
     private val writeIndex = AtomicInteger(0)
     private val readIndex = AtomicInteger(0)
+    private val producerLock = Any()
 
-    /** Producteur (thread UI). Retourne false si la file est pleine. */
+    /** Producteur (threads UI / MIDI / background). Retourne false si la file est pleine. */
     fun enqueue(
         type: Type,
         intArg: Int = 0,
         floatArg1: Float = 0f,
         floatArg2: Float = 0f,
-    ): Boolean {
+    ): Boolean = synchronized(producerLock) {
         val w = writeIndex.get()
         val r = readIndex.get()
-        if (w - r >= size) return false
+        if (w - r >= size) return@synchronized false
         val slot = buffer[w and mask]
         slot.type = type
         slot.intArg = intArg
         slot.floatArg1 = floatArg1
         slot.floatArg2 = floatArg2
         writeIndex.lazySet(w + 1)
-        return true
+        true
     }
 
-    /** Consommateur (thread audio uniquement). Aucune allocation. */
+    /** Consommateur (thread audio uniquement). Aucun verrou, aucune allocation. */
     fun poll(out: Command): Boolean {
         val r = readIndex.get()
         val w = writeIndex.get()

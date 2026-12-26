@@ -171,6 +171,13 @@
     <string name="diag_history_title">Historique Annuler / Rétablir</string>
     <string name="diag_history_empty">Aucune action enregistrée.</string>
     <string name="diag_reset_underruns">Réinitialiser compteur</string>
+    <string name="diag_memory">Mémoire</string>
+    <string name="diag_native_burst">Bloc natif</string>
+    <string name="diag_auto_grow">Tampon auto+</string>
+    <string name="diag_mode_stable">Stable (défaut)</string>
+    <string name="diag_mode_low_latency">Faible latence</string>
+    <string name="diag_test_sine_start">Test sinus (440 Hz)</string>
+    <string name="diag_test_sine_stop">Arrêter le test sinus</string>
 
     <!-- Tutoriel rapide / Aide -->
     <string name="guide_title">Démarrage rapide (60s)</string>

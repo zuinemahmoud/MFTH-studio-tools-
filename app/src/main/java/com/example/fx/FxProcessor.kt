@@ -1,28 +1,26 @@
 package com.example.fx
 
+import com.example.audio.FastDsp
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.round
-import kotlin.math.sin
-import kotlin.math.tanh
 
 /**
  * Processeur temps réel de chaîne d'effets stéréo par bus (zéro allocation en lecture).
- * Prend en charge les 14 effets requis, réordonnables par bus.
+ * - Effets inactifs / bypassés totalement contournés
+ * - Aucun sin() / exp() / tanh() lourd dans la boucle par échantillon
+ * - Garde NaN/Inf réinitialisant les buffers internes de l'effet concerné
  */
 class BusFxChainProcessor(
     private val sampleRate: Int,
     maxSlots: Int = 4,
 ) {
     private class SlotState(sr: Int) {
-        // Delay / Stutter / Tape-stop / Chorus / Flanger buffers
         val delayLen = (sr * 1.2).toInt().coerceAtLeast(2048)
         val delayL = FloatArray(delayLen)
         val delayR = FloatArray(delayLen)
         var delayWrite = 0
 
-        // Mini-reverb (2 peignes stéréo par slot)
         val combA = FloatArray((sr * 0.031).toInt().coerceAtLeast(128))
         val combB = FloatArray((sr * 0.043).toInt().coerceAtLeast(128))
         val combC = FloatArray((sr * 0.037).toInt().coerceAtLeast(128))
@@ -36,10 +34,8 @@ class BusFxChainProcessor(
         var storeC = 0f
         var storeD = 0f
 
-        // LFO modulation (chorus, flanger, phaser)
-        var lfoPhase = 0.0
+        var lfoPhase = 0f
 
-        // Filtres (EQ3, DJ Filter, Phaser all-pass)
         var lpL = 0f
         var lpR = 0f
         var bpL = 0f
@@ -51,15 +47,11 @@ class BusFxChainProcessor(
         var apL2 = 0f
         var apR2 = 0f
 
-        // Bitcrusher
         var holdCounter = 0
         var holdL = 0f
         var holdR = 0f
 
-        // Compresseur / Gate envelope
         var env = 0f
-
-        // Stutter / Tape stop
         var stutterPos = 0
         var tapeReadPos = 0.0
         var tapeSpeed = 1.0
@@ -72,22 +64,40 @@ class BusFxChainProcessor(
             combB.fill(0f)
             combC.fill(0f)
             combD.fill(0f)
+            storeA = 0f; storeB = 0f; storeC = 0f; storeD = 0f
             lpL = 0f; lpR = 0f; bpL = 0f; bpR = 0f; hpL = 0f; hpR = 0f
             apL1 = 0f; apR1 = 0f; apL2 = 0f; apR2 = 0f
+            holdL = 0f; holdR = 0f; holdCounter = 0
             env = 0f
+            stutterPos = 0
             tapeSpeed = 1.0
             wasTapeActive = false
         }
     }
 
     private val states = Array(maxSlots) { SlotState(sampleRate) }
+    private val invSr = 1f / sampleRate.coerceAtLeast(8000)
+    private val piOverSr = (PI / sampleRate.coerceAtLeast(8000)).toFloat()
+    private val compAttCoeff = FastDsp.smoothingCoeff(12f, sampleRate)
+    private val compRelCoeff = FastDsp.smoothingCoeff(140f, sampleRate)
+    private val eqLowAlpha = (2.0 * PI * 240.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.005f, 0.45f)
+    private val eqHighAlpha = (2.0 * PI * 2800.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.05f, 0.85f)
 
-    // Résultat réutilisable (évite toute allocation de Pair/FloatArray par échantillon)
     @JvmField var outL: Float = 0f
     @JvmField var outR: Float = 0f
 
     fun clear() {
-        for (st in states) st.clear()
+        for (i in states.indices) states[i].clear()
+    }
+
+    /** Retourne true si au moins un slot est actif et avec mix > 0. */
+    fun hasActiveEffect(slots: List<FxSlot>): Boolean {
+        val limit = minOf(slots.size, states.size)
+        for (i in 0 until limit) {
+            val s = slots[i]
+            if (!s.bypass && s.mix > 0.001f) return true
+        }
+        return false
     }
 
     fun processStereo(
@@ -97,17 +107,24 @@ class BusFxChainProcessor(
         bpm: Int,
         sidechainEnv: Float,
     ) {
-        var l = inL
-        var r = inR
+        var l = FastDsp.sanitize(inL)
+        var r = FastDsp.sanitize(inR)
         val limit = minOf(slots.size, states.size)
-        val beatSamples = (sampleRate * 60.0 / bpm.coerceIn(40, 240)).toFloat()
+        if (limit == 0) {
+            outL = l
+            outR = r
+            return
+        }
+        val beatSamples = (sampleRate * 60f / bpm.coerceIn(40, 240))
 
         for (i in 0 until limit) {
             val slot = slots[i]
             val st = states[i]
-            if (slot.bypass) {
-                st.wasTapeActive = false
-                st.tapeSpeed = 1.0
+            if (slot.bypass || slot.mix <= 0.001f) {
+                if (st.wasTapeActive) {
+                    st.wasTapeActive = false
+                    st.tapeSpeed = 1.0
+                }
                 continue
             }
             val mix = slot.mix.coerceIn(0f, 1f)
@@ -120,24 +137,25 @@ class BusFxChainProcessor(
                 FxType.REVERB -> {
                     val fb = (0.45f + p1 * 0.43f).coerceIn(0.2f, 0.88f)
                     val damp = (0.1f + p2 * 0.65f).coerceIn(0.05f, 0.8f)
+                    val oneMinusDamp = 1f - damp
                     val mono = (l + r) * 0.36f
                     val oA = st.combA[st.idxA]
-                    st.storeA = oA * (1f - damp) + st.storeA * damp
+                    st.storeA = oA * oneMinusDamp + st.storeA * damp
                     st.combA[st.idxA] = (mono + st.storeA * fb).coerceIn(-2f, 2f)
                     st.idxA = if (st.idxA + 1 >= st.combA.size) 0 else st.idxA + 1
 
                     val oB = st.combB[st.idxB]
-                    st.storeB = oB * (1f - damp) + st.storeB * damp
+                    st.storeB = oB * oneMinusDamp + st.storeB * damp
                     st.combB[st.idxB] = (mono + st.storeB * fb).coerceIn(-2f, 2f)
                     st.idxB = if (st.idxB + 1 >= st.combB.size) 0 else st.idxB + 1
 
                     val oC = st.combC[st.idxC]
-                    st.storeC = oC * (1f - damp) + st.storeC * damp
+                    st.storeC = oC * oneMinusDamp + st.storeC * damp
                     st.combC[st.idxC] = (mono + st.storeC * fb).coerceIn(-2f, 2f)
                     st.idxC = if (st.idxC + 1 >= st.combC.size) 0 else st.idxC + 1
 
                     val oD = st.combD[st.idxD]
-                    st.storeD = oD * (1f - damp) + st.storeD * damp
+                    st.storeD = oD * oneMinusDamp + st.storeD * damp
                     st.combD[st.idxD] = (mono + st.storeD * fb).coerceIn(-2f, 2f)
                     st.idxD = if (st.idxD + 1 >= st.combD.size) 0 else st.idxD + 1
 
@@ -147,9 +165,9 @@ class BusFxChainProcessor(
 
                 FxType.DELAY -> {
                     val mult = when {
-                        p1 < 0.33f -> 0.5f  // croche
-                        p1 < 0.66f -> 0.75f // croche pointée
-                        else -> 1.0f        // noire
+                        p1 < 0.33f -> 0.5f
+                        p1 < 0.66f -> 0.75f
+                        else -> 1.0f
                     }
                     val dSamples = (beatSamples * mult).toInt().coerceIn(512, st.delayLen - 2)
                     val fb = (0.15f + p2 * 0.68f).coerceIn(0f, 0.85f)
@@ -164,43 +182,44 @@ class BusFxChainProcessor(
                 }
 
                 FxType.CHORUS -> {
-                    val rateHz = 0.25 + p1 * 3.8
-                    st.lfoPhase += rateHz / sampleRate
-                    if (st.lfoPhase >= 1.0) st.lfoPhase -= 1.0
-                    val mod = (sin(st.lfoPhase * 2.0 * PI) * 0.5 + 0.5)
-                    val depth = (0.003 + p2 * 0.014) * sampleRate
-                    val dL = (0.010 * sampleRate + mod * depth).coerceIn(16.0, (st.delayLen - 3).toDouble())
-                    val dR = (0.010 * sampleRate + (1.0 - mod) * depth).coerceIn(16.0, (st.delayLen - 3).toDouble())
+                    val rateHz = 0.25f + p1 * 3.8f
+                    st.lfoPhase += rateHz * invSr
+                    if (st.lfoPhase >= 1f) st.lfoPhase -= 1f
+                    val mod = FastDsp.fastSin01(st.lfoPhase) * 0.5f + 0.5f
+                    val depth = (0.003f + p2 * 0.014f) * sampleRate
+                    val baseD = 0.010f * sampleRate
+                    val maxD = (st.delayLen - 3).toFloat()
+                    val dL = (baseD + mod * depth).coerceIn(16f, maxD)
+                    val dR = (baseD + (1f - mod) * depth).coerceIn(16f, maxD)
                     st.delayL[st.delayWrite] = l
                     st.delayR[st.delayWrite] = r
                     wl = readDelayLinear(st.delayL, st.delayWrite, dL)
                     wr = readDelayLinear(st.delayR, st.delayWrite, dR)
-                    st.delayWrite = (st.delayWrite + 1) % st.delayLen
+                    st.delayWrite = if (st.delayWrite + 1 >= st.delayLen) 0 else st.delayWrite + 1
                 }
 
                 FxType.FLANGER -> {
-                    val rateHz = 0.12 + p1 * 2.2
-                    st.lfoPhase += rateHz / sampleRate
-                    if (st.lfoPhase >= 1.0) st.lfoPhase -= 1.0
-                    val mod = (sin(st.lfoPhase * 2.0 * PI) * 0.5 + 0.5)
-                    val dSamples = (sampleRate * (0.0008 + mod * 0.0055)).coerceIn(4.0, (st.delayLen - 3).toDouble())
+                    val rateHz = 0.12f + p1 * 2.2f
+                    st.lfoPhase += rateHz * invSr
+                    if (st.lfoPhase >= 1f) st.lfoPhase -= 1f
+                    val mod = FastDsp.fastSin01(st.lfoPhase) * 0.5f + 0.5f
+                    val dSamples = (sampleRate * (0.0008f + mod * 0.0055f)).coerceIn(4f, (st.delayLen - 3).toFloat())
                     val fb = (p2 * 0.72f).coerceIn(0f, 0.76f)
                     wl = readDelayLinear(st.delayL, st.delayWrite, dSamples)
                     wr = readDelayLinear(st.delayR, st.delayWrite, dSamples)
                     st.delayL[st.delayWrite] = (l + wl * fb).coerceIn(-1.5f, 1.5f)
                     st.delayR[st.delayWrite] = (r + wr * fb).coerceIn(-1.5f, 1.5f)
-                    st.delayWrite = (st.delayWrite + 1) % st.delayLen
+                    st.delayWrite = if (st.delayWrite + 1 >= st.delayLen) 0 else st.delayWrite + 1
                 }
 
                 FxType.PHASER -> {
-                    val rateHz = 0.18 + p1 * 3.5
-                    st.lfoPhase += rateHz / sampleRate
-                    if (st.lfoPhase >= 1.0) st.lfoPhase -= 1.0
-                    val c = ((sin(st.lfoPhase * 2.0 * PI) * 0.5 + 0.5) * 0.65 + 0.15).toFloat()
+                    val rateHz = 0.18f + p1 * 3.5f
+                    st.lfoPhase += rateHz * invSr
+                    if (st.lfoPhase >= 1f) st.lfoPhase -= 1f
+                    val c = (FastDsp.fastSin01(st.lfoPhase) * 0.5f + 0.5f) * 0.65f + 0.15f
                     val fb = (p2 * 0.52f).coerceIn(0f, 0.6f)
                     val inPhL = (l + st.apL2 * fb).coerceIn(-2f, 2f)
                     val inPhR = (r + st.apR2 * fb).coerceIn(-2f, 2f)
-                    // 2 étages passe-tout TDF-II stables
                     val outApL1 = -c * inPhL + st.apL1
                     st.apL1 = inPhL + c * outApL1
                     val outApL2 = -c * outApL1 + st.apL2
@@ -215,8 +234,8 @@ class BusFxChainProcessor(
 
                 FxType.DISTORTION -> {
                     val gain = 1.2f + p1 * 10f
-                    val dL = tanh((l * gain).toDouble()).toFloat()
-                    val dR = tanh((r * gain).toDouble()).toFloat()
+                    val dL = FastDsp.fastTanh(l * gain)
+                    val dR = FastDsp.fastTanh(r * gain)
                     val alpha = (0.08f + p2 * 0.82f).coerceIn(0.05f, 0.95f)
                     st.lpL += alpha * (dL - st.lpL)
                     st.lpR += alpha * (dR - st.lpR)
@@ -241,10 +260,7 @@ class BusFxChainProcessor(
                     val thresh = (0.85f - p1 * 0.62f).coerceIn(0.16f, 0.9f)
                     val ratio = 1f + p2 * 8f
                     val peak = maxOf(abs(l), abs(r))
-                    // Attaque ~12 ms / Relâchement ~140 ms (calibrés à sampleRate, sans pompage sur graves)
-                    val attCoeff = (1.0 - exp(-1.0 / (sampleRate * 0.012))).toFloat()
-                    val relCoeff = (1.0 - exp(-1.0 / (sampleRate * 0.140))).toFloat()
-                    val coeff = if (peak > st.env) attCoeff else relCoeff
+                    val coeff = if (peak > st.env) compAttCoeff else compRelCoeff
                     st.env += coeff * (peak - st.env)
                     val gain = if (st.env > thresh) {
                         val over = st.env - thresh
@@ -256,15 +272,12 @@ class BusFxChainProcessor(
                 }
 
                 FxType.EQ3 -> {
-                    // Graves (< 240 Hz) + Aigus (> 2.8 kHz) + Médiums calibrés sur sampleRate
                     val lowGain = 0.25f + p1 * 1.45f
                     val highGain = 0.25f + p2 * 1.45f
-                    val lowAlpha = (2.0 * PI * 240.0 / sampleRate).toFloat().coerceIn(0.005f, 0.45f)
-                    val highAlpha = (2.0 * PI * 2800.0 / sampleRate).toFloat().coerceIn(0.05f, 0.85f)
-                    st.lpL += lowAlpha * (l - st.lpL)
-                    st.lpR += lowAlpha * (r - st.lpR)
-                    st.hpL += highAlpha * (l - st.hpL)
-                    st.hpR += highAlpha * (r - st.hpR)
+                    st.lpL += eqLowAlpha * (l - st.lpL)
+                    st.lpR += eqLowAlpha * (r - st.lpR)
+                    st.hpL += eqHighAlpha * (l - st.hpL)
+                    st.hpR += eqHighAlpha * (r - st.hpR)
                     val hiL = l - st.hpL
                     val hiR = r - st.hpR
                     val midL = l - st.lpL - hiL
@@ -278,7 +291,8 @@ class BusFxChainProcessor(
                     if (p1 < 0.48f) {
                         val norm = (p1 / 0.48f).coerceIn(0.02f, 1f)
                         val cutoff = 90f + norm * norm * 12000f
-                        val f = sin(PI * cutoff / sampleRate).toFloat().coerceIn(0.005f, 0.72f)
+                        val fNorm = cutoff * piOverSr
+                        val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
                         for (step in 0 until 2) {
                             st.bpL = (st.bpL + f * (l - st.lpL - q * st.bpL)).coerceIn(-3f, 3f)
                             st.lpL = (st.lpL + f * st.bpL).coerceIn(-3f, 3f)
@@ -290,7 +304,8 @@ class BusFxChainProcessor(
                     } else if (p1 > 0.52f) {
                         val norm = ((p1 - 0.52f) / 0.48f).coerceIn(0.02f, 1f)
                         val cutoff = 80f + norm * norm * 6500f
-                        val f = sin(PI * cutoff / sampleRate).toFloat().coerceIn(0.005f, 0.72f)
+                        val fNorm = cutoff * piOverSr
+                        val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
                         var hpOutL = 0f
                         var hpOutR = 0f
                         for (step in 0 until 2) {
@@ -308,7 +323,8 @@ class BusFxChainProcessor(
 
                 FxType.GATE -> {
                     val thresh = 0.02f + p1 * 0.35f
-                    val release = exp(-1.0 / ((0.02 + p2 * 0.25) * sampleRate)).toFloat()
+                    val relMs = (20f + p2 * 250f)
+                    val release = 1f - (1000f / (relMs * sampleRate)).coerceIn(0.0001f, 0.1f)
                     val peak = maxOf(abs(l), abs(r))
                     if (peak > thresh) {
                         st.env = 1f
@@ -328,20 +344,22 @@ class BusFxChainProcessor(
 
                 FxType.STUTTER -> {
                     val div = when {
-                        p1 < 0.33f -> 0.5f  // 1/8
-                        p1 < 0.66f -> 0.25f // 1/16
-                        else -> 0.125f      // 1/32
+                        p1 < 0.33f -> 0.5f
+                        p1 < 0.66f -> 0.25f
+                        else -> 0.125f
                     }
                     val loopLen = (beatSamples * div).toInt().coerceIn(256, st.delayLen - 1)
                     if (st.stutterPos == 0) {
                         st.delayL[st.delayWrite] = l
                         st.delayR[st.delayWrite] = r
                     }
-                    val readIdx = (st.delayWrite - (loopLen - st.stutterPos) + st.delayLen) % st.delayLen
+                    var readIdx = st.delayWrite - (loopLen - st.stutterPos)
+                    while (readIdx < 0) readIdx += st.delayLen
+                    if (readIdx >= st.delayLen) readIdx %= st.delayLen
                     wl = st.delayL[readIdx]
                     wr = st.delayR[readIdx]
-                    st.delayWrite = (st.delayWrite + 1) % st.delayLen
-                    st.stutterPos = (st.stutterPos + 1) % loopLen
+                    st.delayWrite = if (st.delayWrite + 1 >= st.delayLen) 0 else st.delayWrite + 1
+                    st.stutterPos = if (st.stutterPos + 1 >= loopLen) 0 else st.stutterPos + 1
                 }
 
                 FxType.TAPE_STOP -> {
@@ -354,33 +372,34 @@ class BusFxChainProcessor(
                     st.delayR[st.delayWrite] = r
                     val brake = (0.000018 + (1f - p2) * 0.000085) * (0.4 + p1 * 1.4)
                     st.tapeSpeed = (st.tapeSpeed - brake).coerceAtLeast(0.0)
-                    val offset = (st.delayWrite - st.tapeReadPos).let { d ->
-                        var v = d % st.delayLen
-                        if (v < 0.0) v += st.delayLen
-                        v.coerceIn(0.0, (st.delayLen - 2).toDouble())
-                    }
+                    var d = (st.delayWrite - st.tapeReadPos) % st.delayLen
+                    if (d < 0.0) d += st.delayLen
+                    val offset = d.toFloat().coerceIn(0f, (st.delayLen - 2).toFloat())
                     wl = readDelayLinear(st.delayL, st.delayWrite, offset) * st.tapeSpeed.toFloat()
                     wr = readDelayLinear(st.delayR, st.delayWrite, offset) * st.tapeSpeed.toFloat()
                     st.tapeReadPos += st.tapeSpeed
-                    st.delayWrite = (st.delayWrite + 1) % st.delayLen
+                    st.delayWrite = if (st.delayWrite + 1 >= st.delayLen) 0 else st.delayWrite + 1
                 }
             }
 
-            // Anti-NaN guard
-            if (!wl.isFinite()) wl = 0f
-            if (!wr.isFinite()) wr = 0f
+            // Garde NaN/Inf : réinitialise complètement l'état de l'effet corrompu
+            if (!wl.isFinite() || !wr.isFinite()) {
+                st.clear()
+                wl = 0f
+                wr = 0f
+            }
             l = l * (1f - mix) + wl * mix
             r = r * (1f - mix) + wr * mix
         }
 
-        outL = l
-        outR = r
+        outL = FastDsp.sanitize(l)
+        outR = FastDsp.sanitize(r)
     }
 
-    private fun readDelayLinear(buf: FloatArray, writePos: Int, delaySamples: Double): Float {
+    private fun readDelayLinear(buf: FloatArray, writePos: Int, delaySamples: Float): Float {
         val len = buf.size
         val intD = delaySamples.toInt()
-        val frac = (delaySamples - intD).toFloat()
+        val frac = delaySamples - intD
         var i0 = writePos - intD
         while (i0 < 0) i0 += len
         if (i0 >= len) i0 %= len

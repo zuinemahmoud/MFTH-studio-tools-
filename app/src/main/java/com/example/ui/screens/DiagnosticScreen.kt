@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -31,6 +32,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,12 +41,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.audio.AudioEngineStats
 import com.example.data.StudioSettings
 import com.example.sequencer.VelocityCurve
 import com.example.ui.components.StudioKnob
 import com.example.ui.theme.PulseForgeTheme
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 @Composable
@@ -61,9 +65,17 @@ fun DiagnosticScreen(
     onCalibrationMsChange: (Int) -> Unit,
     onResetUnderruns: () -> Unit,
     onPanic: () -> Unit,
+    onToggleTestSine: (Boolean) -> Unit = {},
+    statsFlow: StateFlow<AudioEngineStats>? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
+    val liveStats = if (statsFlow != null) {
+        val collected by statsFlow.collectAsStateWithLifecycle()
+        collected
+    } else {
+        stats
+    }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -108,25 +120,29 @@ fun DiagnosticScreen(
         ) {
             MetricRow(
                 label = stringResource(R.string.diag_engine_type),
-                value = stringResource(R.string.diag_engine_value),
+                value = if (liveStats.isStableMode) {
+                    "${stringResource(R.string.diag_engine_value)} · ${stringResource(R.string.diag_mode_stable)}"
+                } else {
+                    "${stringResource(R.string.diag_engine_value)} · ${stringResource(R.string.diag_mode_low_latency)}"
+                },
                 valueColor = tokens.accentPrimary,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 MetricTile(
                     label = stringResource(R.string.diag_latency_est),
-                    value = "%.1f ms".format(stats.estimatedLatencyMs),
-                    color = if (stats.estimatedLatencyMs < 25f) tokens.accentSuccess else tokens.accentWarning,
+                    value = "%.1f ms".format(liveStats.estimatedLatencyMs),
+                    color = if (liveStats.estimatedLatencyMs < 35f) tokens.accentSuccess else tokens.accentWarning,
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
                     label = stringResource(R.string.diag_sample_rate),
-                    value = "${stats.sampleRate / 1000.0} kHz",
+                    value = "${liveStats.sampleRate / 1000.0} kHz",
                     color = tokens.accentPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
                     label = stringResource(R.string.diag_buffer_size),
-                    value = "${stats.bufferFrames} fr",
+                    value = "${liveStats.bufferFrames} fr",
                     color = tokens.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
@@ -134,27 +150,68 @@ fun DiagnosticScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 MetricTile(
                     label = stringResource(R.string.diag_cpu_load),
-                    value = "${stats.cpuLoadPercent.roundToInt()}%",
+                    value = "${liveStats.cpuLoadPercent.roundToInt()}%",
                     color = when {
-                        stats.cpuLoadPercent > 75f -> tokens.accentDanger
-                        stats.cpuLoadPercent > 45f -> tokens.accentWarning
+                        liveStats.cpuLoadPercent > 75f -> tokens.accentDanger
+                        liveStats.cpuLoadPercent > 50f -> tokens.accentWarning
                         else -> tokens.accentSuccess
                     },
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
                     label = stringResource(R.string.diag_voices),
-                    value = "${stats.activeVoices} / 32",
+                    value = "${liveStats.activeVoices} / 32",
                     color = tokens.accentSecondary,
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
                     label = stringResource(R.string.diag_underruns),
-                    value = "${stats.underrunCount}",
-                    color = if (stats.underrunCount > 0) tokens.accentDanger else tokens.accentSuccess,
+                    value = "${liveStats.underrunCount}",
+                    color = if (liveStats.underrunCount > 0) tokens.accentDanger else tokens.accentSuccess,
                     modifier = Modifier.weight(1f),
                 )
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                MetricTile(
+                    label = stringResource(R.string.diag_memory),
+                    value = "${liveStats.usedMemoryMb}/${liveStats.maxMemoryMb} Mo",
+                    color = tokens.accentPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                MetricTile(
+                    label = stringResource(R.string.diag_native_burst),
+                    value = "${liveStats.nativeBurstFrames} fr",
+                    color = tokens.textSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                MetricTile(
+                    label = stringResource(R.string.diag_auto_grow),
+                    value = "+${liveStats.autoBufferGrowCount}",
+                    color = if (liveStats.autoBufferGrowCount > 0) tokens.accentWarning else tokens.accentSuccess,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Bouton Test sinus (preuve audio pure 440 Hz)
+            Button(
+                onClick = { onToggleTestSine(!liveStats.testSineEnabled) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (liveStats.testSineEnabled) tokens.accentWarning else tokens.accentSuccess,
+                    contentColor = tokens.background,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("diag_test_sine_button"),
+            ) {
+                Icon(Icons.Filled.GraphicEq, contentDescription = null)
+                Text(
+                    text = "  " + stringResource(
+                        if (liveStats.testSineEnabled) R.string.diag_test_sine_stop else R.string.diag_test_sine_start,
+                    ),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -162,10 +219,10 @@ fun DiagnosticScreen(
             ) {
                 Text(
                     text = "${stringResource(R.string.diag_focus)} : " + stringResource(
-                        if (stats.hasAudioFocus) R.string.diag_focus_ok else R.string.diag_focus_lost,
+                        if (liveStats.hasAudioFocus) R.string.diag_focus_ok else R.string.diag_focus_lost,
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (stats.hasAudioFocus) tokens.accentSuccess else tokens.accentWarning,
+                    color = if (liveStats.hasAudioFocus) tokens.accentSuccess else tokens.accentWarning,
                 )
                 TextButton(onClick = onResetUnderruns) {
                     Icon(Icons.Filled.Refresh, contentDescription = null)
@@ -212,7 +269,19 @@ fun DiagnosticScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(stringResource(R.string.diag_low_latency), style = MaterialTheme.typography.bodyMedium)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(
+                                    if (settings.lowLatencyMode) R.string.diag_mode_low_latency else R.string.diag_mode_stable,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = if (settings.lowLatencyMode) "4× bloc natif" else "6× bloc natif (recommandé)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textMuted,
+                            )
+                        }
                         Switch(
                             checked = settings.lowLatencyMode,
                             onCheckedChange = onLowLatencyChange,

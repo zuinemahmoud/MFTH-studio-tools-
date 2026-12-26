@@ -1,9 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,20 +29,33 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.isActive
 import com.example.instruments.BassInputMode
 import com.example.instruments.BassParams
 import com.example.instruments.BassPattern
@@ -67,6 +81,8 @@ fun BassScreen(
     onNoteOff: () -> Unit,
     onFollowDrums: () -> Unit,
     onFollowChords: () -> Unit,
+    isPlaying: Boolean = false,
+    exactStepProvider: (() -> Double)? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -329,38 +345,23 @@ fun BassScreen(
 
         when (inputMode) {
             BassInputMode.STEPS -> {
-                // Grille 16 pas + éditeur accent / slide / note du pas sélectionné
+                // Grille 16 pas dessinée sur un seul Canvas + éditeur du pas sélectionné
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
-                        for (s in 0 until 8) {
-                            BassStepCell(
-                                step = pattern.stepAt(s),
-                                isSelected = s == selectedStepIdx,
-                                isCurrent = currentStep % pattern.safeLength == s,
-                                accent = accent,
-                                onClick = {
-                                    selectedStepIdx = s
-                                    onToggleStep(s)
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
-                        for (s in 8 until 16) {
-                            BassStepCell(
-                                step = pattern.stepAt(s),
-                                isSelected = s == selectedStepIdx,
-                                isCurrent = currentStep % pattern.safeLength == s,
-                                accent = accent,
-                                onClick = {
-                                    selectedStepIdx = s
-                                    onToggleStep(s)
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
+                    BassStepsCanvas(
+                        pattern = pattern,
+                        selectedStepIdx = selectedStepIdx,
+                        currentStep = currentStep,
+                        isPlaying = isPlaying,
+                        exactStepProvider = exactStepProvider,
+                        accent = accent,
+                        onTapStep = { s ->
+                            selectedStepIdx = s
+                            onToggleStep(s)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(108.dp),
+                    )
 
                     // Détail rapide du pas sélectionné
                     Surface(
@@ -416,62 +417,34 @@ fun BassScreen(
             }
 
             BassInputMode.PIANO_ROLL -> {
-                // Mini Piano Roll 12 demi-tons × 16 pas (verrouillé sur la gamme si actif)
-                val notes = (0 until 8).reversed().map { deg ->
-                    MusicTheory.scaleDegreeToMidiCents(params.rootNote, params.scale, 2, deg)
-                }
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(tokens.surface)
-                        .border(1.dp, tokens.border, RoundedCornerShape(10.dp))
-                        .padding(6.dp),
-                ) {
-                    notes.forEach { (midi, cents) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = MusicTheory.noteLabel(midi, cents),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.textSecondary,
-                                modifier = Modifier.width(34.dp),
-                            )
-                            for (s in 0 until 16) {
-                                val st = pattern.stepAt(s)
-                                val hit = st.active && st.midiNote == midi
-                                val isCur = currentStep % pattern.safeLength == s
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(26.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(
-                                            when {
-                                                hit -> accent
-                                                isCur -> tokens.surfaceHighest
-                                                s % 4 == 0 -> tokens.surfaceElevated
-                                                else -> tokens.background
-                                            },
-                                        )
-                                        .border(1.dp, if (hit) accent else tokens.border, RoundedCornerShape(4.dp))
-                                        .clickable {
-                                            if (hit) {
-                                                onUpdateStep(st.copy(active = false))
-                                            } else {
-                                                onUpdateStep(st.copy(active = true, midiNote = midi, centsOffset = cents))
-                                                onNoteOn(midi, cents, st.accent, st.slide)
-                                            }
-                                        },
-                                )
-                            }
-                        }
+                // Piano Roll 8 degrés × 16 pas dessiné sur un seul Canvas
+                val notes = remember(params.rootNote, params.scale) {
+                    (0 until 8).reversed().map { deg ->
+                        MusicTheory.scaleDegreeToMidiCents(params.rootNote, params.scale, 2, deg)
                     }
                 }
+                BassPianoRollCanvas(
+                    notes = notes,
+                    pattern = pattern,
+                    currentStep = currentStep,
+                    isPlaying = isPlaying,
+                    exactStepProvider = exactStepProvider,
+                    accent = accent,
+                    onTapCell = { midi, cents, s ->
+                        selectedStepIdx = s
+                        val st = pattern.stepAt(s)
+                        val hit = st.active && st.midiNote == midi
+                        if (hit) {
+                            onUpdateStep(st.copy(active = false))
+                        } else {
+                            onUpdateStep(st.copy(active = true, midiNote = midi, centsOffset = cents))
+                            onNoteOn(midi, cents, st.accent, st.slide)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(232.dp),
+                )
             }
 
             BassInputMode.KEYBOARD -> {
@@ -524,52 +497,234 @@ fun BassScreen(
 }
 
 @Composable
-private fun BassStepCell(
-    step: BassStep,
-    isSelected: Boolean,
-    isCurrent: Boolean,
-    accent: androidx.compose.ui.graphics.Color,
-    onClick: () -> Unit,
+private fun BassStepsCanvas(
+    pattern: BassPattern,
+    selectedStepIdx: Int,
+    currentStep: Int,
+    isPlaying: Boolean,
+    exactStepProvider: (() -> Double)?,
+    accent: Color,
+    onTapStep: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+    val textMeasurer = rememberTextMeasurer()
+    val frameTick = remember { mutableLongStateOf(0L) }
+    val currentOnTap by rememberUpdatedState(onTapStep)
+
+    LaunchedEffect(isPlaying, exactStepProvider) {
+        if (!isPlaying || exactStepProvider == null) return@LaunchedEffect
+        while (isActive) {
+            withFrameNanos { ns -> frameTick.longValue = ns }
+        }
+    }
+
+    val numStyle = remember { TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+    val noteStyle = remember { TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Medium) }
+
+    Canvas(
         modifier = modifier
-            .minimumInteractiveComponentSize()
-            .height(50.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(
-                when {
-                    step.active -> accent.copy(alpha = if (step.accent) 0.92f else 0.55f)
-                    step.index % 4 == 0 -> tokens.surfaceHighest
-                    else -> tokens.surfaceElevated
-                },
-            )
-            .border(
-                width = if (isCurrent || isSelected) 2.dp else 1.dp,
-                color = when {
-                    isCurrent -> tokens.textPrimary
-                    isSelected -> accent
-                    step.active -> accent
-                    else -> tokens.border
-                },
-                shape = RoundedCornerShape(7.dp),
-            )
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(10.dp))
+            .background(tokens.surface)
+            .border(1.dp, tokens.border, RoundedCornerShape(10.dp))
+            .padding(4.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val cols = 8
+                    val rows = 2
+                    val col = ((offset.x / size.width.coerceAtLeast(1)) * cols).toInt().coerceIn(0, cols - 1)
+                    val row = ((offset.y / size.height.coerceAtLeast(1)) * rows).toInt().coerceIn(0, rows - 1)
+                    currentOnTap(row * cols + col)
+                }
+            }
+            .testTag("bass_steps_canvas"),
     ) {
-        Text(
-            text = "${step.index + 1}",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = if (step.active) tokens.background else tokens.textMuted,
-        )
-        Text(
-            text = if (step.active) MusicTheory.noteLabel(step.midiNote, step.centsOffset) else if (step.slide) "~" else "",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (step.active) tokens.background else tokens.textSecondary,
-            maxLines = 1,
-        )
+        val _tick = frameTick.longValue
+        val safeLen = pattern.safeLength.coerceAtLeast(1)
+        val liveStep = if (isPlaying && exactStepProvider != null) {
+            (((exactStepProvider() % safeLen) + safeLen) % safeLen).toInt()
+        } else if (currentStep >= 0) {
+            currentStep % safeLen
+        } else {
+            -1
+        }
+
+        val cols = 8
+        val rows = 2
+        val gapX = 4.dp.toPx()
+        val gapY = 5.dp.toPx()
+        val cellW = (size.width - gapX * (cols - 1)) / cols
+        val cellH = (size.height - gapY * (rows - 1)) / rows
+        val radius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+
+        for (s in 0 until 16) {
+            val row = s / cols
+            val col = s % cols
+            val x = col * (cellW + gapX)
+            val y = row * (cellH + gapY)
+            val st = pattern.stepAt(s)
+            val isSelected = s == selectedStepIdx
+            val isCur = liveStep == s
+
+            val bg = when {
+                st.active -> accent.copy(alpha = if (st.accent) 0.92f else 0.58f)
+                s % 4 == 0 -> tokens.surfaceHighest
+                else -> tokens.surfaceElevated
+            }
+            val borderColor = when {
+                isCur -> tokens.textPrimary
+                isSelected -> accent
+                st.active -> accent
+                else -> tokens.border
+            }
+            drawRoundRect(
+                color = bg,
+                topLeft = Offset(x, y),
+                size = Size(cellW, cellH),
+                cornerRadius = radius,
+            )
+            drawRoundRect(
+                color = borderColor,
+                topLeft = Offset(x, y),
+                size = Size(cellW, cellH),
+                cornerRadius = radius,
+                style = Stroke(width = if (isCur || isSelected) 2.dp.toPx() else 1.dp.toPx()),
+            )
+
+            val numColor = if (st.active) tokens.background else tokens.textMuted
+            val numLayout = textMeasurer.measure("${s + 1}", style = numStyle.copy(color = numColor))
+            drawText(
+                textLayoutResult = numLayout,
+                topLeft = Offset(x + (cellW - numLayout.size.width) * 0.5f, y + cellH * 0.16f),
+            )
+            val label = if (st.active) MusicTheory.noteLabel(st.midiNote, st.centsOffset) else if (st.slide) "~" else ""
+            if (label.isNotEmpty()) {
+                val lblColor = if (st.active) tokens.background else tokens.textSecondary
+                val lblLayout = textMeasurer.measure(label, style = noteStyle.copy(color = lblColor))
+                drawText(
+                    textLayoutResult = lblLayout,
+                    topLeft = Offset(x + (cellW - lblLayout.size.width) * 0.5f, y + cellH * 0.54f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BassPianoRollCanvas(
+    notes: List<Pair<Int, Float>>,
+    pattern: BassPattern,
+    currentStep: Int,
+    isPlaying: Boolean,
+    exactStepProvider: (() -> Double)?,
+    accent: Color,
+    onTapCell: (midi: Int, cents: Float, step: Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = PulseForgeTheme.tokens
+    val textMeasurer = rememberTextMeasurer()
+    val frameTick = remember { mutableLongStateOf(0L) }
+    val currentOnTap by rememberUpdatedState(onTapCell)
+    val currentNotes by rememberUpdatedState(notes)
+
+    LaunchedEffect(isPlaying, exactStepProvider) {
+        if (!isPlaying || exactStepProvider == null) return@LaunchedEffect
+        while (isActive) {
+            withFrameNanos { ns -> frameTick.longValue = ns }
+        }
+    }
+
+    val labels = remember(notes) {
+        notes.map { (midi, cents) -> MusicTheory.noteLabel(midi, cents) }
+    }
+    val labelStyle = remember(tokens.textSecondary) {
+        TextStyle(color = tokens.textSecondary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+    }
+
+    Canvas(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(tokens.surface)
+            .border(1.dp, tokens.border, RoundedCornerShape(10.dp))
+            .padding(6.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val labelW = 36.dp.toPx()
+                    if (offset.x < labelW) return@detectTapGestures
+                    val gridW = (size.width - labelW).coerceAtLeast(1f)
+                    val rows = currentNotes.size.coerceAtLeast(1)
+                    val cols = 16
+                    val row = ((offset.y / size.height.coerceAtLeast(1)) * rows).toInt().coerceIn(0, rows - 1)
+                    val col = (((offset.x - labelW) / gridW) * cols).toInt().coerceIn(0, cols - 1)
+                    val (midi, cents) = currentNotes[row]
+                    currentOnTap(midi, cents, col)
+                }
+            }
+            .testTag("bass_piano_roll_canvas"),
+    ) {
+        val _tick = frameTick.longValue
+        val rows = notes.size.coerceAtLeast(1)
+        val cols = 16
+        val labelW = 36.dp.toPx()
+        val gap = 2.dp.toPx()
+        val gridW = (size.width - labelW).coerceAtLeast(1f)
+        val cellW = (gridW - gap * (cols - 1)) / cols
+        val cellH = (size.height - gap * (rows - 1)) / rows
+        val radius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+
+        val safeLen = pattern.safeLength.coerceAtLeast(1)
+        val exactStep = if (isPlaying && exactStepProvider != null) {
+            ((exactStepProvider() % safeLen) + safeLen) % safeLen
+        } else if (currentStep >= 0) {
+            (currentStep % safeLen).toDouble()
+        } else {
+            -1.0
+        }
+        val activeCol = exactStep.toInt()
+
+        for (r in 0 until rows) {
+            val y = r * (cellH + gap)
+            val (midi, _) = notes[r]
+            val layout = textMeasurer.measure(labels[r], style = labelStyle)
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(2.dp.toPx(), y + (cellH - layout.size.height) * 0.5f),
+            )
+            for (s in 0 until cols) {
+                val x = labelW + s * (cellW + gap)
+                val st = pattern.stepAt(s)
+                val hit = st.active && st.midiNote == midi
+                val isCur = activeCol == s
+                val bg = when {
+                    hit -> accent
+                    isCur -> tokens.surfaceHighest
+                    s % 4 == 0 -> tokens.surfaceElevated
+                    else -> tokens.background
+                }
+                drawRoundRect(
+                    color = bg,
+                    topLeft = Offset(x, y),
+                    size = Size(cellW, cellH),
+                    cornerRadius = radius,
+                )
+                drawRoundRect(
+                    color = if (hit) accent else tokens.border,
+                    topLeft = Offset(x, y),
+                    size = Size(cellW, cellH),
+                    cornerRadius = radius,
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+            }
+        }
+
+        if (isPlaying && exactStep >= 0.0 && exactStep < cols) {
+            val playheadX = labelW + exactStep.toFloat() * (cellW + gap)
+            drawLine(
+                color = tokens.textPrimary.copy(alpha = 0.85f),
+                start = Offset(playheadX, 0f),
+                end = Offset(playheadX, size.height),
+                strokeWidth = 2.dp.toPx(),
+            )
+        }
     }
 }

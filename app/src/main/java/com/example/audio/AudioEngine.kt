@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 interface AudioEngine {
     val stats: StateFlow<AudioEngineStats>
     val currentSampleRate: Int
+    val nativeBurstFrames: Int get() = 256
 
     fun start()
     fun stopEngine()
@@ -43,6 +44,7 @@ interface AudioEngine {
     fun setCountInEnabled(enabled: Boolean)
     fun setBufferFrames(frames: Int)
     fun setLowLatencyMode(enabled: Boolean)
+    fun setTestSineEnabled(enabled: Boolean) {}
     fun resetUnderrunCounter()
 
     fun updatePattern(pattern: PatternData)
@@ -59,7 +61,7 @@ interface AudioEngine {
     fun previewSample(pcm: FloatArray)
     fun clearClipIndicator()
 
-    /** Position exacte actuelle en pas (utile pour l'enregistrement live / quantification). */
+    /** Position exacte actuelle en pas (utile pour l'enregistrement live / quantification / tête de lecture en phase draw). */
     fun exactStepPosition(): Double
 
     fun release()

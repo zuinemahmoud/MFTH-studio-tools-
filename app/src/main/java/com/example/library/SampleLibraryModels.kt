@@ -23,6 +23,7 @@ enum class SampleCategory(val id: String, val label: String) {
 }
 
 enum class SampleSource(val id: String, val label: String) {
+    FACTORY("factory", "Usine"),
     LOCAL_IMPORT("import", "Import"),
     MIC_RECORDING("mic", "Micro"),
     ONLINE_DOWNLOAD("online", "Web HTTPS"),

@@ -26,7 +26,6 @@ import com.example.instruments.SynthParams
 import com.example.instruments.SynthPattern
 import com.example.instruments.createStarterBassPattern
 import com.example.instruments.createStarterSynthPattern
-import com.example.music.MusicTheory
 import com.example.sequencer.DrumKitType
 import com.example.sequencer.MAX_BPM
 import com.example.sequencer.MAX_STEPS
@@ -43,18 +42,17 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.sin
-import kotlin.math.tanh
 
 /**
- * Moteur audio temps réel PulseForge (Phase 2) :
- * - AudioTrack float32 basse latence sur thread URGENT_AUDIO
- * - Zéro allocation mémoire, zéro verrou bloquant, zéro I/O dans la boucle audio
- * - 32 voix batterie + Basse mono + Synthé polyphonique 8 voix + arpégiateur
- * - Mixeur 4 bus (Batterie, Basse, Synthé, Master) avecMute/Solo/Pan/Sends et vumètres
- * - 4 chaînes FX réordonnables (14 effets temps réel) + sidechain réel piloté par le Kick
+ * Moteur audio temps réel PulseForge (unique au niveau Application) :
+ * - Thread dédié en priorité THREAD_PRIORITY_URGENT_AUDIO
+ * - AudioTrack PCM float stéréo à la fréquence et taille de bloc natives
+ * - Tampon initial >= 4 blocs natifs (6 en mode Stable, défaut) + agrandissement dynamique
+ *   via setBufferSizeInFrames si getUnderrunCount augmente
+ * - Boucle audio zéro allocation, zéro verrou, zéro trigonométrie/exp lourde, effets inactifs bypassés
+ * - Marge >= 6 dB par voix, limiteur doux master [-0.995, 0.995], attaques/relâches >= 3 ms,
+ *   fondu court au vol de voix, lissage des gains/pans/filtres, gardes NaN/Inf complets
+ * - Mode « Test sinus » 440 Hz (-12 dB) intégré pour le diagnostic
  */
 class AudioTrackEngine(
     context: Context,
@@ -66,15 +64,33 @@ class AudioTrackEngine(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     override val currentSampleRate: Int = resolveNativeSampleRate()
+    override val nativeBurstFrames: Int = resolveNativeBurstFrames()
 
-    private val _stats = MutableStateFlow(AudioEngineStats(sampleRate = currentSampleRate, bufferFrames = initialBufferFrames))
+    private val minEnvSamples = FastDsp.minEnvelopeSamples(currentSampleRate, 3f)
+    private val invSr = 1f / currentSampleRate.coerceAtLeast(8000)
+    private val piOverSr = (PI / currentSampleRate.coerceAtLeast(8000)).toFloat()
+    private val maxPadCutoffHz = currentSampleRate * 0.44f
+    private val paramSmoothCoeff = FastDsp.smoothingCoeff(12f, currentSampleRate)
+    private val stealfadeStep = 1f / FastDsp.minEnvelopeSamples(currentSampleRate, 3.5f)
+    private val testSineInc = 440f * invSr
+    private val testSineFadeStep = 1f / FastDsp.minEnvelopeSamples(currentSampleRate, 10f)
+    private val scDecay = FastDsp.decayMultiplierMs(190f, currentSampleRate)
+
+    private val _stats = MutableStateFlow(
+        AudioEngineStats(
+            sampleRate = currentSampleRate,
+            bufferFrames = computeInitialBufferFrames(initialBufferFrames, initialLowLatency),
+            nativeBurstFrames = nativeBurstFrames,
+            isStableMode = !initialLowLatency,
+        ),
+    )
     override val stats: StateFlow<AudioEngineStats> = _stats.asStateFlow()
 
     private val commandQueue = LockFreeCommandQueue(512)
 
     @Volatile private var running = false
     @Volatile private var restartRequested = false
-    @Volatile private var targetBufferFrames = initialBufferFrames.coerceIn(128, 2048)
+    @Volatile private var targetBufferFrames = initialBufferFrames.coerceIn(128, 4096)
     @Volatile private var lowLatencyMode = initialLowLatency
     @Volatile private var pausedByLifecycle = false
 
@@ -86,6 +102,7 @@ class AudioTrackEngine(
     private val exactStepBits = AtomicLong(0L)
     private val patternAdvanceCounter = AtomicLong(0L)
     private val underrunBaseline = AtomicInteger(0)
+    private val autoGrowCounter = AtomicInteger(0)
 
     // Snapshots immuables échangés sans verrou
     private val kitSamplesRef = AtomicReference(DrumSynthesizer.synthesizeKit(DrumKitType.TR_808, currentSampleRate))
@@ -94,7 +111,7 @@ class AudioTrackEngine(
     private val metronomeAccent = DrumSynthesizer.synthesizeMetronomeClick(currentSampleRate, true)
     private val metronomeNormal = DrumSynthesizer.synthesizeMetronomeClick(currentSampleRate, false)
     private val patternSnapRef = AtomicReference(PatternSnapshot.empty())
-    private val padSnapRef = AtomicReference(PadSnapshot.default())
+    private val padSnapRef = AtomicReference(PadSnapshot.default(currentSampleRate))
 
     private val bassParamsRef = AtomicReference(BassParams())
     private val bassPatternRef = AtomicReference(createStarterBassPattern())
@@ -210,30 +227,34 @@ class AudioTrackEngine(
         val anySolo: Boolean,
     ) {
         companion object {
-            fun default(): PadSnapshot = PadSnapshot(
-                volume = FloatArray(TOTAL_PADS) { 0.85f },
-                pan = FloatArray(TOTAL_PADS),
-                pitchCents = FloatArray(TOTAL_PADS),
-                trimStart = FloatArray(TOTAL_PADS),
-                trimEnd = FloatArray(TOTAL_PADS) { 1f },
-                attackSamples = FloatArray(TOTAL_PADS) { 48f },
-                holdSamples = FloatArray(TOTAL_PADS) { 960f },
-                decaySamples = FloatArray(TOTAL_PADS) { 21600f },
-                filterCutoffHz = FloatArray(TOTAL_PADS) { 18000f },
-                filterRes = FloatArray(TOTAL_PADS) { 0.1f },
-                drive = FloatArray(TOTAL_PADS),
-                reverse = BooleanArray(TOTAL_PADS),
-                loop = BooleanArray(TOTAL_PADS),
-                chokeGroup = IntArray(TOTAL_PADS),
-                sendA = FloatArray(TOTAL_PADS),
-                sendB = FloatArray(TOTAL_PADS),
-                muted = BooleanArray(TOTAL_PADS),
-                solo = BooleanArray(TOTAL_PADS),
-                anySolo = false,
-            )
+            fun default(sampleRate: Int): PadSnapshot {
+                val minAtt = FastDsp.minEnvelopeSamples(sampleRate, 3f)
+                return PadSnapshot(
+                    volume = FloatArray(TOTAL_PADS) { 0.85f },
+                    pan = FloatArray(TOTAL_PADS),
+                    pitchCents = FloatArray(TOTAL_PADS),
+                    trimStart = FloatArray(TOTAL_PADS),
+                    trimEnd = FloatArray(TOTAL_PADS) { 1f },
+                    attackSamples = FloatArray(TOTAL_PADS) { minAtt },
+                    holdSamples = FloatArray(TOTAL_PADS) { sampleRate * 0.02f },
+                    decaySamples = FloatArray(TOTAL_PADS) { sampleRate * 0.45f },
+                    filterCutoffHz = FloatArray(TOTAL_PADS) { 18000f },
+                    filterRes = FloatArray(TOTAL_PADS) { 0.1f },
+                    drive = FloatArray(TOTAL_PADS),
+                    reverse = BooleanArray(TOTAL_PADS),
+                    loop = BooleanArray(TOTAL_PADS),
+                    chokeGroup = IntArray(TOTAL_PADS),
+                    sendA = FloatArray(TOTAL_PADS),
+                    sendB = FloatArray(TOTAL_PADS),
+                    muted = BooleanArray(TOTAL_PADS),
+                    solo = BooleanArray(TOTAL_PADS),
+                    anySolo = false,
+                )
+            }
 
             fun fromPads(pads: List<PadParams>, sampleRate: Int): PadSnapshot {
                 val srMs = sampleRate / 1000f
+                val minEnv = FastDsp.minEnvelopeSamples(sampleRate, 3f)
                 val anySolo = pads.any { it.solo }
                 return PadSnapshot(
                     volume = FloatArray(TOTAL_PADS) { pads.getOrNull(it)?.volume ?: 0.85f },
@@ -241,11 +262,11 @@ class AudioTrackEngine(
                     pitchCents = FloatArray(TOTAL_PADS) { pads.getOrNull(it)?.totalPitchCents ?: 0f },
                     trimStart = FloatArray(TOTAL_PADS) { (pads.getOrNull(it)?.trimStart ?: 0f).coerceIn(0f, 0.95f) },
                     trimEnd = FloatArray(TOTAL_PADS) { (pads.getOrNull(it)?.trimEnd ?: 1f).coerceIn(0.05f, 1f) },
-                    attackSamples = FloatArray(TOTAL_PADS) { ((pads.getOrNull(it)?.attackMs ?: 1f) * srMs).coerceAtLeast(24f) },
+                    attackSamples = FloatArray(TOTAL_PADS) { ((pads.getOrNull(it)?.attackMs ?: 3f) * srMs).coerceAtLeast(minEnv) },
                     holdSamples = FloatArray(TOTAL_PADS) { ((pads.getOrNull(it)?.holdMs ?: 20f) * srMs).coerceAtLeast(0f) },
-                    decaySamples = FloatArray(TOTAL_PADS) { ((pads.getOrNull(it)?.decayMs ?: 450f) * srMs).coerceAtLeast(64f) },
+                    decaySamples = FloatArray(TOTAL_PADS) { ((pads.getOrNull(it)?.decayMs ?: 450f) * srMs).coerceAtLeast(minEnv) },
                     filterCutoffHz = FloatArray(TOTAL_PADS) { (pads.getOrNull(it)?.filterCutoffHz ?: 18000f).coerceIn(80f, 18000f) },
-                    filterRes = FloatArray(TOTAL_PADS) { (pads.getOrNull(it)?.filterResonance ?: 0.1f).coerceIn(0f, 0.9f) },
+                    filterRes = FloatArray(TOTAL_PADS) { (pads.getOrNull(it)?.filterResonance ?: 0.1f).coerceIn(0f, 0.88f) },
                     drive = FloatArray(TOTAL_PADS) { (pads.getOrNull(it)?.drive ?: 0f).coerceIn(0f, 1f) },
                     reverse = BooleanArray(TOTAL_PADS) { pads.getOrNull(it)?.reverse ?: false },
                     loop = BooleanArray(TOTAL_PADS) { pads.getOrNull(it)?.loop ?: false },
@@ -273,23 +294,36 @@ class AudioTrackEngine(
         @JvmField var stepRate = 1.0
         @JvmField var reverse = false
         @JvmField var loop = false
-        @JvmField var gainL = 0.7f
-        @JvmField var gainR = 0.7f
+        @JvmField var gainL = 0.35f
+        @JvmField var gainR = 0.35f
+        @JvmField var targetGainL = 0.35f
+        @JvmField var targetGainR = 0.35f
+        @JvmField var velocity = 1f
         @JvmField var sendA = 0f
         @JvmField var sendB = 0f
         @JvmField var drive = 0f
         @JvmField var filterBypass = true
         @JvmField var filterAlpha = 0.5f
+        @JvmField var targetFilterAlpha = 0.5f
         @JvmField var filterRes = 0.7f
         @JvmField var filterLp = 0f
         @JvmField var filterBp = 0f
-        @JvmField var envStage = 0
+        @JvmField var envStage = 0 // 0=attack, 1=hold, 2=decay, 3=release/choke
         @JvmField var envPos = 0f
         @JvmField var envLevel = 0f
-        @JvmField var attackSamples = 48f
-        @JvmField var holdSamples = 480f
+        @JvmField var attackSamples = 144f
+        @JvmField var attackStep = 1f / 144f
+        @JvmField var holdSamples = 960f
         @JvmField var decaySamples = 16000f
-        @JvmField var fadeSamples = 96f
+        @JvmField var decayMult = 0.9997f
+        @JvmField var fadeMult = 0.985f
+        @JvmField var fadeSamples = 144f
+        // Vol de voix avec fondu court anti-clic avant redémarrage
+        @JvmField var stealingPending = false
+        @JvmField var stealFadeGain = 1f
+        @JvmField var pendingPad = -1
+        @JvmField var pendingVel = 0.85f
+        @JvmField var pendingCents = 0f
     }
 
     private class ScheduledHit {
@@ -413,7 +447,7 @@ class AudioTrackEngine(
     }
 
     override fun setBufferFrames(frames: Int) {
-        targetBufferFrames = frames.coerceIn(128, 2048)
+        targetBufferFrames = frames.coerceIn(128, 4096)
         restartRequested = true
     }
 
@@ -422,7 +456,13 @@ class AudioTrackEngine(
         restartRequested = true
     }
 
+    override fun setTestSineEnabled(enabled: Boolean) {
+        if (enabled && hasFocus.get() == 0) requestAudioFocus()
+        commandQueue.enqueue(LockFreeCommandQueue.Type.SET_TEST_SINE, intArg = if (enabled) 1 else 0)
+    }
+
     override fun resetUnderrunCounter() {
+        autoGrowCounter.set(0)
         commandQueue.enqueue(LockFreeCommandQueue.Type.RESET_UNDERRUNS)
     }
 
@@ -481,6 +521,7 @@ class AudioTrackEngine(
 
     override fun previewSample(pcm: FloatArray) {
         if (pcm.isEmpty()) return
+        if (hasFocus.get() == 0) requestAudioFocus()
         previewSampleRef.set(pcm)
         commandQueue.enqueue(LockFreeCommandQueue.Type.PREVIEW_SAMPLE)
     }
@@ -497,14 +538,36 @@ class AudioTrackEngine(
 
     private fun resolveNativeSampleRate(): Int {
         val prop = audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
-        return when (prop) {
-            44100, 48000 -> prop
-            else -> 48000
-        }
+        return if (prop != null && prop in 22050..192000) prop else 48000
+    }
+
+    private fun resolveNativeBurstFrames(): Int {
+        val prop = audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()
+        return if (prop != null && prop in 64..4096) prop else 256
+    }
+
+    private fun computeInitialBufferFrames(requestedFrames: Int, lowLatency: Boolean): Int {
+        val rawMinBytes = AudioTrack.getMinBufferSize(
+            currentSampleRate,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_FLOAT,
+        )
+        val minFrames = if (rawMinBytes > 0) (rawMinBytes / BYTES_PER_STEREO_FLOAT_FRAME) else nativeBurstFrames * 4
+        val burstMult = if (lowLatency) 4 else 6
+        val minBurstFrames = nativeBurstFrames * burstMult
+        return maxOf(minFrames, minBurstFrames, requestedFrames)
+    }
+
+    private fun computeRenderBlockFrames(requestedFrames: Int, lowLatency: Boolean): Int {
+        // Aligné sur un multiple propre de la taille de bloc native
+        val base = nativeBurstFrames.coerceIn(64, 1024)
+        val desired = if (lowLatency) base * 2 else maxOf(requestedFrames.coerceIn(256, 2048), base * 2)
+        val mult = ((desired + base - 1) / base).coerceIn(1, 16)
+        return (mult * base).coerceIn(128, 2048)
     }
 
     private fun requestAudioFocus() {
-        runCatching {
+        try {
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -516,19 +579,19 @@ class AudioTrackEngine(
             focusRequest = req
             val result = audioManager.requestAudioFocus(req)
             hasFocus.set(if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) 1 else 0)
-        }
+        } catch (_: Throwable) { }
     }
 
     private fun abandonAudioFocus() {
-        runCatching {
+        try {
             focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        }
+        } catch (_: Throwable) { }
         focusRequest = null
     }
 
     private fun registerNoisyReceiver() {
         if (receiverRegistered) return
-        runCatching {
+        try {
             val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             ContextCompat.registerReceiver(
                 appContext,
@@ -537,7 +600,7 @@ class AudioTrackEngine(
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             receiverRegistered = true
-        }
+        } catch (_: Throwable) { }
     }
 
     private fun unregisterNoisyReceiver() {
@@ -549,16 +612,8 @@ class AudioTrackEngine(
     }
 
     private fun buildAudioTrack(requestedFrames: Int, lowLatency: Boolean): AudioTrack {
-        val rawMinBytes = AudioTrack.getMinBufferSize(
-            currentSampleRate,
-            AudioFormat.CHANNEL_OUT_STEREO,
-            AudioFormat.ENCODING_PCM_FLOAT,
-        )
-        // Stereo Float32 = 8 bytes/frame ; prévoir un tampon anneau généreux pour éviter tout underrun
-        val hardwareMinBytes = if (rawMinBytes > 0) rawMinBytes else 8192
-        val minBytes = hardwareMinBytes.coerceAtLeast(requestedFrames * 8)
-        val blockMultiplier = if (lowLatency) 3 else 4
-        val desiredBytes = maxOf(requestedFrames * blockMultiplier * 8, hardwareMinBytes * 2)
+        val desiredFrames = computeInitialBufferFrames(requestedFrames, lowLatency)
+        val desiredBytes = desiredFrames * BYTES_PER_STEREO_FLOAT_FRAME
 
         fun createTrack(bytes: Int, perfMode: Int): AudioTrack {
             return AudioTrack.Builder()
@@ -581,20 +636,20 @@ class AudioTrackEngine(
                 .build()
         }
 
-        // Ne jamais utiliser PERFORMANCE_MODE_POWER_SAVING (génère des micro-coupures OS en temps réel)
         val primaryMode = if (lowLatency) {
             AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
         } else {
             AudioTrack.PERFORMANCE_MODE_NONE
         }
-        val primary = runCatching { createTrack(desiredBytes, primaryMode) }.getOrNull()
-        if (primary != null && primary.state == AudioTrack.STATE_INITIALIZED) {
-            return primary
-        }
-        runCatching { primary?.release() }
+        try {
+            val primary = createTrack(desiredBytes, primaryMode)
+            if (primary.state == AudioTrack.STATE_INITIALIZED) {
+                return primary
+            }
+            primary.release()
+        } catch (_: Throwable) { }
 
-        // Fallback sûr en mode standard avec tampon doublé
-        val safeBytes = maxOf(desiredBytes * 2, minBytes * 2)
+        val safeBytes = maxOf(desiredBytes * 2, nativeBurstFrames * 8 * BYTES_PER_STEREO_FLOAT_FRAME)
         return createTrack(safeBytes, AudioTrack.PERFORMANCE_MODE_NONE)
     }
 
@@ -604,22 +659,25 @@ class AudioTrackEngine(
         val voices = Array(MAX_VOICES) { Voice() }
         val scheduled = Array(MAX_SCHEDULED_HITS) { ScheduledHit() }
         val cmd = LockFreeCommandQueue.Command()
+        val runtime = Runtime.getRuntime()
 
-        // Instruments Phase 2 pré-alloués
+        // Tampons préalloués pour éviter MusicTheory.buildChord() (zéro List/Pair sur le thread audio)
+        val chordMidiBuf = IntArray(4)
+        val chordCentsBuf = FloatArray(4)
+
         val bassDsp = BassSynthDsp(currentSampleRate)
         val synthDsp = PolySynthDsp(currentSampleRate)
 
-        // Processeurs FX pré-alloués par bus
         val drumsFx = BusFxChainProcessor(currentSampleRate, 4)
         val bassFx = BusFxChainProcessor(currentSampleRate, 4)
         val synthFx = BusFxChainProcessor(currentSampleRate, 4)
         val masterFx = BusFxChainProcessor(currentSampleRate, 4)
 
-        // Buffers Aux FX partagés pré-alloués
         val maxDelaySamples = (currentSampleRate * 1.5).toInt()
         val delayL = FloatArray(maxDelaySamples)
         val delayR = FloatArray(maxDelaySamples)
         var delayWrite = 0
+        var auxATailRemaining = 0
 
         val combSizes = intArrayOf(
             (currentSampleRate * 0.0297).toInt().coerceAtLeast(64),
@@ -635,14 +693,25 @@ class AudioTrackEngine(
         val combDamp = 0.25f
         val combStoreL = FloatArray(4)
         val combStoreR = FloatArray(4)
+        var auxBTailRemaining = 0
 
-        var track: AudioTrack? = runCatching { buildAudioTrack(targetBufferFrames, lowLatencyMode) }.getOrNull()
-        var actualBlockFrames = targetBufferFrames.coerceIn(128, 2048)
+        var track: AudioTrack? = try {
+            buildAudioTrack(targetBufferFrames, lowLatencyMode)
+        } catch (_: Throwable) {
+            null
+        }
+        var actualBlockFrames = computeRenderBlockFrames(targetBufferFrames, lowLatencyMode)
         var outBuffer = FloatArray(actualBlockFrames * 2)
-        if (track?.state == AudioTrack.STATE_INITIALIZED) {
-            runCatching { track.play() }
+        if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
+            try {
+                track.play()
+                underrunBaseline.set(track.underrunCount)
+            } catch (_: Throwable) {
+                try { track.release() } catch (_: Throwable) { }
+                track = null
+            }
         } else {
-            runCatching { track?.release() }
+            try { track?.release() } catch (_: Throwable) { }
             track = null
         }
 
@@ -655,6 +724,9 @@ class AudioTrackEngine(
         var masterGain = 0.88f
         var metronomeEnabled = false
         var countInEnabled = false
+        var testSineEnabled = false
+        var testSinePhase = 0f
+        var testSineGain = 0f
 
         var stepSampleAccum = 0.0
         var globalStep = -1L
@@ -665,6 +737,12 @@ class AudioTrackEngine(
         var sidechainEnv = 0f
         var arpStepCounter = 0
 
+        // Lissage des gains/pans de bus et master
+        var smoothDGL = 0.6f; var smoothDGR = 0.6f
+        var smoothBGL = 0.6f; var smoothBGR = 0.6f
+        var smoothSGL = 0.5f; var smoothSGR = 0.5f
+        var smoothMasterGain = masterGain
+
         var drumsPeakHold = 0f
         var bassPeakHold = 0f
         var synthPeakHold = 0f
@@ -672,10 +750,12 @@ class AudioTrackEngine(
         var clipFlag = false
         var lastStatsPushNs = 0L
         var cpuLoadEma = 0f
-        var dcPrevInL = 0f
-        var dcPrevOutL = 0f
-        var dcPrevInR = 0f
-        var dcPrevOutR = 0f
+        var lastObservedUnderruns = 0
+        var lastAutoGrowNs = 0L
+        var dcPrevInL = 0f; var dcPrevOutL = 0f
+        var dcPrevInR = 0f; var dcPrevOutR = 0f
+
+        val emptyFxSlots = emptyList<FxSlot>()
 
         fun nextRandFloat(): Float {
             rngState = rngState xor (rngState shr 12)
@@ -685,32 +765,7 @@ class AudioTrackEngine(
             return (v.toFloat() / 16777216f)
         }
 
-        fun allocateVoice(chokeGroup: Int): Voice {
-            if (chokeGroup > 0) {
-                for (v in voices) {
-                    if (v.active && !v.isMetronome && v.chokeGroup == chokeGroup && v.envStage != 3) {
-                        v.envStage = 3
-                        v.envPos = 0f
-                        v.fadeSamples = (currentSampleRate * 0.003f).coerceAtLeast(32f)
-                    }
-                }
-            }
-            for (v in voices) {
-                if (!v.active) return v
-            }
-            var chosen = voices[0]
-            var lowestScore = Float.MAX_VALUE
-            for (v in voices) {
-                val score = v.envLevel + (if (v.envStage == 3) -2f else 0f)
-                if (score < lowestScore || (score == lowestScore && v.age < chosen.age)) {
-                    lowestScore = score
-                    chosen = v
-                }
-            }
-            return chosen
-        }
-
-        fun spawnPadVoice(padIndex: Int, velocity: Float, pitchCentsOffset: Float) {
+        fun initPadVoiceImmediate(v: Voice, padIndex: Int, velocity: Float, pitchCentsOffset: Float) {
             val pads = padSnapRef.get()
             if (pads.anySolo && !pads.solo[padIndex]) return
             if (!pads.anySolo && pads.muted[padIndex]) return
@@ -718,24 +773,35 @@ class AudioTrackEngine(
             val buf = customSamplesRef.get()[padIndex] ?: samples[padIndex]
             if (buf.isEmpty()) return
 
-            // Le Kick (pad 0 ou pad 16) déclenche le ducking Sidechain
             if (padIndex == 0 || padIndex == 16) {
                 sidechainEnv = 1f
             }
 
-            val v = allocateVoice(pads.chokeGroup[padIndex])
             val len = buf.size
             val sStart = (pads.trimStart[padIndex] * len).toDouble().coerceIn(0.0, (len - 2).toDouble())
             val sEnd = (pads.trimEnd[padIndex] * len).toDouble().coerceIn(sStart + 2.0, (len - 1).toDouble())
             val rev = pads.reverse[padIndex]
             val totalCents = pads.pitchCents[padIndex] + pitchCentsOffset
-            val rate = SequencerMath.pitchRatioFromCents(totalCents).toDouble()
+            val rate = FastDsp.pitchRatioFromCents(totalCents).toDouble()
 
-            val pan = pads.pan[padIndex].coerceIn(-1f, 1f)
-            val angle = ((pan + 1f) * 0.25f) * PI
-            val gain = velocity.coerceIn(0.05f, 1f) * pads.volume[padIndex]
+            val pan = pads.pan[padIndex]
+            // Marge de >= 6 dB (0.5f) par voix
+            val vel = velocity.coerceIn(0.05f, 1f)
+            val gain = vel * pads.volume[padIndex] * VOICE_HEADROOM
+            val gL = gain * FastDsp.panGainL(pan)
+            val gR = gain * FastDsp.panGainR(pan)
+
+            val cutoff = pads.filterCutoffHz[padIndex].coerceIn(80f, 18000f)
+            val fc = cutoff.coerceAtMost(maxPadCutoffHz)
+            val fNorm = fc * piOverSr
+            val fAlpha = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
+
+            val attSamples = pads.attackSamples[padIndex].coerceAtLeast(minEnvSamples)
+            val decSamples = pads.decaySamples[padIndex].coerceAtLeast(minEnvSamples)
 
             v.active = true
+            v.stealingPending = false
+            v.stealFadeGain = 1f
             v.isMetronome = false
             v.padIndex = padIndex
             v.chokeGroup = pads.chokeGroup[padIndex]
@@ -747,63 +813,87 @@ class AudioTrackEngine(
             v.stepRate = rate
             v.reverse = rev
             v.loop = pads.loop[padIndex]
-            v.gainL = (gain * cos(angle)).toFloat()
-            v.gainR = (gain * sin(angle)).toFloat()
+            v.velocity = vel
+            v.gainL = gL
+            v.gainR = gR
+            v.targetGainL = gL
+            v.targetGainR = gR
             v.sendA = pads.sendA[padIndex]
             v.sendB = pads.sendB[padIndex]
             v.drive = pads.drive[padIndex]
-            val cutoff = pads.filterCutoffHz[padIndex].coerceIn(80f, 18000f)
             v.filterBypass = cutoff >= 17500f
-            val fc = cutoff.coerceAtMost(currentSampleRate * 0.44f)
-            v.filterAlpha = sin(PI * fc / currentSampleRate).toFloat().coerceIn(0.005f, 0.72f)
+            v.filterAlpha = fAlpha
+            v.targetFilterAlpha = fAlpha
             v.filterRes = (1f - pads.filterRes[padIndex] * 0.82f).coerceIn(0.22f, 1f)
             v.filterLp = 0f
             v.filterBp = 0f
             v.envStage = 0
             v.envPos = 0f
             v.envLevel = 0f
-            v.attackSamples = pads.attackSamples[padIndex].coerceAtLeast(24f)
+            v.attackSamples = attSamples
+            v.attackStep = 1f / attSamples
             v.holdSamples = pads.holdSamples[padIndex]
-            v.decaySamples = pads.decaySamples[padIndex]
+            v.decaySamples = decSamples
+            v.decayMult = FastDsp.decayMultiplier(decSamples)
+            v.fadeSamples = minEnvSamples
+            v.fadeMult = FastDsp.decayMultiplier(minEnvSamples)
         }
 
-        fun spawnMetronomeVoice(accent: Boolean) {
-            val buf = if (accent) metronomeAccent else metronomeNormal
-            val v = allocateVoice(0)
-            v.active = true
-            v.isMetronome = true
-            v.padIndex = -1
-            v.chokeGroup = 0
-            v.age = ++voiceAgeCounter
-            v.sample = buf
-            v.startPos = 0.0
-            v.endPos = (buf.size - 1).toDouble()
-            v.pos = 0.0
-            v.stepRate = 1.0
-            v.reverse = false
-            v.loop = false
-            v.gainL = 0.65f
-            v.gainR = 0.65f
-            v.sendA = 0f
-            v.sendB = 0f
-            v.drive = 0f
-            v.filterBypass = true
-            v.filterAlpha = 0.5f
-            v.filterRes = 0.9f
-            v.filterLp = 0f
-            v.filterBp = 0f
-            v.envStage = 0
-            v.envPos = 0f
-            v.envLevel = 0f
-            v.attackSamples = 24f
-            v.holdSamples = buf.size.toFloat()
-            v.decaySamples = 256f
+        fun allocateVoiceIndex(chokeGroup: Int): Int {
+            if (chokeGroup > 0) {
+                for (vi in 0 until MAX_VOICES) {
+                    val v = voices[vi]
+                    if (v.active && !v.isMetronome && v.chokeGroup == chokeGroup && v.envStage != 3) {
+                        v.envStage = 3
+                        v.envPos = 0f
+                        v.fadeSamples = minEnvSamples
+                        v.fadeMult = FastDsp.decayMultiplier(minEnvSamples)
+                    }
+                }
+            }
+            for (vi in 0 until MAX_VOICES) {
+                if (!voices[vi].active) return vi
+            }
+            var chosenIdx = 0
+            var lowestScore = Float.MAX_VALUE
+            var oldestAge = Long.MAX_VALUE
+            for (vi in 0 until MAX_VOICES) {
+                val v = voices[vi]
+                val score = v.envLevel + (if (v.envStage == 3 || v.stealingPending) -2f else 0f)
+                if (score < lowestScore || (score == lowestScore && v.age < oldestAge)) {
+                    lowestScore = score
+                    oldestAge = v.age
+                    chosenIdx = vi
+                }
+            }
+            return chosenIdx
         }
 
-        fun spawnPreviewVoice(buf: FloatArray) {
+        fun spawnPadVoice(padIndex: Int, velocity: Float, pitchCentsOffset: Float) {
+            val pads = padSnapRef.get()
+            if (pads.anySolo && !pads.solo[padIndex]) return
+            if (!pads.anySolo && pads.muted[padIndex]) return
+            val vi = allocateVoiceIndex(pads.chokeGroup[padIndex])
+            val v = voices[vi]
+            if (v.active) {
+                // Vol de voix : fondu court anti-clic puis redémarrage propre
+                v.stealingPending = true
+                v.pendingPad = padIndex
+                v.pendingVel = velocity
+                v.pendingCents = pitchCentsOffset
+            } else {
+                initPadVoiceImmediate(v, padIndex, velocity, pitchCentsOffset)
+            }
+        }
+
+        fun spawnSimpleVoice(buf: FloatArray, gain: Float) {
             if (buf.isEmpty()) return
-            val v = allocateVoice(0)
+            val vi = allocateVoiceIndex(0)
+            val v = voices[vi]
+            val safeGain = gain * VOICE_HEADROOM
             v.active = true
+            v.stealingPending = false
+            v.stealFadeGain = 1f
             v.isMetronome = true
             v.padIndex = -1
             v.chokeGroup = 0
@@ -815,22 +905,29 @@ class AudioTrackEngine(
             v.stepRate = 1.0
             v.reverse = false
             v.loop = false
-            v.gainL = 0.82f
-            v.gainR = 0.82f
+            v.gainL = safeGain
+            v.gainR = safeGain
+            v.targetGainL = safeGain
+            v.targetGainR = safeGain
             v.sendA = 0f
             v.sendB = 0f
             v.drive = 0f
             v.filterBypass = true
             v.filterAlpha = 0.5f
+            v.targetFilterAlpha = 0.5f
             v.filterRes = 0.9f
             v.filterLp = 0f
             v.filterBp = 0f
             v.envStage = 0
             v.envPos = 0f
             v.envLevel = 0f
-            v.attackSamples = 32f
+            v.attackSamples = minEnvSamples
+            v.attackStep = 1f / minEnvSamples
             v.holdSamples = buf.size.toFloat()
-            v.decaySamples = 256f
+            v.decaySamples = minEnvSamples
+            v.decayMult = FastDsp.decayMultiplier(minEnvSamples)
+            v.fadeSamples = minEnvSamples
+            v.fadeMult = FastDsp.decayMultiplier(minEnvSamples)
         }
 
         fun scheduleHit(delayFrames: Long, padIndex: Int, velocity: Float, pitchCents: Float) {
@@ -838,7 +935,8 @@ class AudioTrackEngine(
                 spawnPadVoice(padIndex, velocity, pitchCents)
                 return
             }
-            for (sh in scheduled) {
+            for (si in 0 until MAX_SCHEDULED_HITS) {
+                val sh = scheduled[si]
                 if (!sh.active) {
                     sh.active = true
                     sh.framesRemaining = delayFrames
@@ -850,19 +948,42 @@ class AudioTrackEngine(
             }
         }
 
+        fun fillScaleDegree(
+            rootPc: Int,
+            intervals: FloatArray,
+            baseOctave: Int,
+            degree: Int,
+            outIdx: Int,
+        ) {
+            val n = intervals.size
+            val octShift = Math.floorDiv(degree, n)
+            val degIdx = Math.floorMod(degree, n)
+            val cents = intervals[degIdx]
+            val semi = (cents / 100f).toInt()
+            val remCents = cents - semi * 100f
+            val midi = (baseOctave + 1 + octShift) * 12 + rootPc.coerceIn(0, 11) + semi
+            chordMidiBuf[outIdx] = midi.coerceIn(12, 108)
+            chordCentsBuf[outIdx] = remCents
+        }
+
         fun killAllVoices(clearDelay: Boolean) {
-            for (v in voices) {
+            for (vi in 0 until MAX_VOICES) {
+                val v = voices[vi]
                 v.active = false
+                v.stealingPending = false
                 v.envLevel = 0f
+                v.filterLp = 0f
+                v.filterBp = 0f
             }
-            for (sh in scheduled) {
-                sh.active = false
+            for (si in 0 until MAX_SCHEDULED_HITS) {
+                scheduled[si].active = false
             }
             bassDsp.reset()
             synthDsp.panic()
             if (clearDelay) {
                 delayL.fill(0f)
                 delayR.fill(0f)
+                auxATailRemaining = 0
                 drumsFx.clear()
                 bassFx.clear()
                 synthFx.clear()
@@ -873,10 +994,9 @@ class AudioTrackEngine(
                     combStoreL[c] = 0f
                     combStoreR[c] = 0f
                 }
-                dcPrevInL = 0f
-                dcPrevOutL = 0f
-                dcPrevInR = 0f
-                dcPrevOutR = 0f
+                auxBTailRemaining = 0
+                dcPrevInL = 0f; dcPrevOutL = 0f
+                dcPrevInR = 0f; dcPrevOutR = 0f
             }
         }
 
@@ -885,7 +1005,7 @@ class AudioTrackEngine(
             if (isCountingIn) {
                 val beatIdx = (stepNum % pat.stepsPerBeat == 0L)
                 if (beatIdx) {
-                    spawnMetronomeVoice(stepNum == 0L)
+                    spawnSimpleVoice(if (stepNum == 0L) metronomeAccent else metronomeNormal, if (stepNum == 0L) 0.9f else 0.7f)
                     countInBeatRemaining = (countInRemainingSteps / pat.stepsPerBeat).coerceAtLeast(1)
                 }
                 countInRemainingSteps--
@@ -905,12 +1025,11 @@ class AudioTrackEngine(
             }
 
             if (metronomeEnabled && (currentPatternStep % pat.stepsPerBeat == 0)) {
-                spawnMetronomeVoice(currentPatternStep == 0)
+                spawnSimpleVoice(if (currentPatternStep == 0) metronomeAccent else metronomeNormal, if (currentPatternStep == 0) 0.9f else 0.7f)
             }
 
             val swingFrac = SequencerMath.swingOffsetFraction(currentPatternStep, swingPercent)
 
-            // 1) Batterie (32 pistes polyrythmiques)
             for (p in 0 until TOTAL_PADS) {
                 val trkLen = pat.trackLengths[p]
                 val trkStep = (stepNum % trkLen).toInt()
@@ -937,7 +1056,6 @@ class AudioTrackEngine(
                 }
             }
 
-            // 2) Basse monophonique
             val bassPat = bassPatternRef.get()
             val bassStepIdx = (stepNum % bassPat.safeLength).toInt()
             val bs = bassPat.stepAt(bassStepIdx)
@@ -953,485 +1071,723 @@ class AudioTrackEngine(
                 )
             }
 
-            // 3) Synthé polyphonique 8 voix (+ arpégiateur)
             val sParams = synthParamsRef.get()
             val sPat = synthPatternRef.get()
             val sStepIdx = (stepNum % sPat.safeLength).toInt()
             val ss = sPat.stepAt(sStepIdx)
             if (ss.active) {
                 val gateSamples = (ss.gateSteps * samplesPerStep).toLong().coerceAtLeast(256L)
+                val intervals = sParams.scale.centsIntervals
                 if (ss.isChord) {
-                    val chord = MusicTheory.buildChord(sParams.rootNote, sParams.scale, 3, ss.chordDegree, includeSeventh = false)
+                    fillScaleDegree(sParams.rootNote, intervals, 3, ss.chordDegree, 0)
+                    fillScaleDegree(sParams.rootNote, intervals, 3, ss.chordDegree + 2, 1)
+                    fillScaleDegree(sParams.rootNote, intervals, 3, ss.chordDegree + 4, 2)
                     if (sParams.arpMode == ArpMode.OFF) {
-                        for (cIdx in chord.indices) {
-                            val pair = chord[cIdx]
-                            synthDsp.noteOn(pair.first, pair.second, ss.velocity, gateSamples)
+                        for (cIdx in 0 until 3) {
+                            synthDsp.noteOn(chordMidiBuf[cIdx], chordCentsBuf[cIdx], ss.velocity, gateSamples)
                         }
                     } else {
                         val pickIdx = when (sParams.arpMode) {
-                            ArpMode.UP -> arpStepCounter % chord.size
-                            ArpMode.DOWN -> (chord.size - 1) - (arpStepCounter % chord.size)
+                            ArpMode.UP -> arpStepCounter % 3
+                            ArpMode.DOWN -> 2 - (arpStepCounter % 3)
                             ArpMode.UP_DOWN -> {
-                                val span = (chord.size * 2 - 2).coerceAtLeast(1)
-                                val pos = arpStepCounter % span
-                                if (pos < chord.size) pos else span - pos
+                                val pos = arpStepCounter % 4
+                                if (pos < 3) pos else 4 - pos
                             }
-                            ArpMode.RANDOM -> (nextRandFloat() * chord.size).toInt().coerceIn(0, chord.size - 1)
+                            ArpMode.RANDOM -> (nextRandFloat() * 3f).toInt().coerceIn(0, 2)
                             ArpMode.OFF -> 0
                         }
                         arpStepCounter++
-                        val pair = chord[pickIdx]
-                        synthDsp.noteOn(pair.first, pair.second, ss.velocity, (samplesPerStep * 1.1).toLong())
+                        synthDsp.noteOn(chordMidiBuf[pickIdx], chordCentsBuf[pickIdx], ss.velocity, (samplesPerStep * 1.1).toLong())
                     }
                 } else {
-                    val notePair = MusicTheory.scaleDegreeToMidiCents(sParams.rootNote, sParams.scale, 4, ss.chordDegree)
-                    synthDsp.noteOn(notePair.first, notePair.second, ss.velocity, gateSamples)
+                    fillScaleDegree(sParams.rootNote, intervals, 4, ss.chordDegree, 0)
+                    synthDsp.noteOn(chordMidiBuf[0], chordCentsBuf[0], ss.velocity, gateSamples)
                 }
             }
         }
 
-        val emptyFxSlots = emptyList<FxSlot>()
-
         try {
-        while (running) {
-            if (restartRequested || track == null || track.state != AudioTrack.STATE_INITIALIZED) {
-                restartRequested = false
-                try {
-                    track?.stop()
-                    track?.release()
-                } catch (_: Exception) { }
-                track = runCatching { buildAudioTrack(targetBufferFrames, lowLatencyMode) }.getOrNull()
-                actualBlockFrames = targetBufferFrames.coerceIn(128, 2048)
-                if (outBuffer.size != actualBlockFrames * 2) {
-                    outBuffer = FloatArray(actualBlockFrames * 2)
-                }
-                dcPrevInL = 0f
-                dcPrevOutL = 0f
-                dcPrevInR = 0f
-                dcPrevOutR = 0f
-                if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
-                    runCatching { track.play() }
-                    underrunBaseline.set(runCatching { track.underrunCount }.getOrDefault(0))
-                } else {
-                    runCatching { track?.release() }
-                    track = null
-                    runCatching { Thread.sleep(80L) }
-                    continue
-                }
-            }
-
-            val blockStartNs = System.nanoTime()
-
-            // Synchronise les snapshots paramètres une fois par bloc audio (rapide & sans verrou)
-            bassDsp.applyParams(bassParamsRef.get())
-            synthDsp.applyParams(synthParamsRef.get())
-            synthDsp.setBpm(bpm)
-
-            val mixerList = mixerChannelsRef.get()
-            var chDrums = mixerList.getOrNull(0)
-            var chBass = mixerList.getOrNull(1)
-            var chSynth = mixerList.getOrNull(2)
-            var chMaster = mixerList.getOrNull(3)
-            val anyBusSolo = (chDrums?.solo == true) || (chBass?.solo == true) || (chSynth?.solo == true)
-
-            val rack = fxRackRef.get()
-            val fxDrumsSlots = rack[MixerBus.DRUMS] ?: emptyFxSlots
-            val fxBassSlots = rack[MixerBus.BASS] ?: emptyFxSlots
-            val fxSynthSlots = rack[MixerBus.SYNTH] ?: emptyFxSlots
-            val fxMasterSlots = rack[MixerBus.MASTER] ?: emptyFxSlots
-
-            // Traitement de la file de commandes sans verrou
-            while (commandQueue.poll(cmd)) {
-                when (cmd.type) {
-                    LockFreeCommandQueue.Type.TRIGGER_PAD -> spawnPadVoice(cmd.intArg, cmd.floatArg1, cmd.floatArg2)
-                    LockFreeCommandQueue.Type.BASS_NOTE_ON -> {
-                        val midi = cmd.intArg and 0xFF
-                        val flags = cmd.intArg shr 8
-                        val acc = (flags and 1) != 0
-                        val sld = (flags and 2) != 0
-                        bassDsp.noteOn(midi, cmd.floatArg1, cmd.floatArg2, acc, sld, gateSamples = 0L)
+            while (running) {
+                if (restartRequested || track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+                    restartRequested = false
+                    try {
+                        track?.stop()
+                        track?.release()
+                    } catch (_: Throwable) { }
+                    track = try {
+                        buildAudioTrack(targetBufferFrames, lowLatencyMode)
+                    } catch (_: Throwable) {
+                        null
                     }
-                    LockFreeCommandQueue.Type.BASS_NOTE_OFF -> bassDsp.noteOff()
-                    LockFreeCommandQueue.Type.SYNTH_NOTE_ON -> synthDsp.noteOn(cmd.intArg, cmd.floatArg1, cmd.floatArg2, gateSamples = 0L)
-                    LockFreeCommandQueue.Type.SYNTH_NOTE_OFF -> synthDsp.noteOff(cmd.intArg)
-                    LockFreeCommandQueue.Type.SYNTH_ALL_OFF -> synthDsp.releaseAllNotes()
-                    LockFreeCommandQueue.Type.SET_PLAYING -> {
-                        val wantPlay = cmd.intArg == 1
-                        val withCi = cmd.floatArg1 > 0.5f
-                        if (wantPlay && !isPlaying) {
-                            isPlaying = true
-                            globalStep = -1L
-                            stepSampleAccum = SequencerMath.samplesPerStepDouble(currentSampleRate, bpm, patternSnapRef.get().stepsPerBeat)
-                            if (withCi || countInEnabled) {
+                    actualBlockFrames = computeRenderBlockFrames(targetBufferFrames, lowLatencyMode)
+                    if (outBuffer.size != actualBlockFrames * 2) {
+                        outBuffer = FloatArray(actualBlockFrames * 2)
+                    }
+                    dcPrevInL = 0f; dcPrevOutL = 0f
+                    dcPrevInR = 0f; dcPrevOutR = 0f
+                    if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
+                        try {
+                            track.play()
+                            val base = track.underrunCount
+                            underrunBaseline.set(base)
+                            lastObservedUnderruns = 0
+                        } catch (_: Throwable) {
+                            try { track.release() } catch (_: Throwable) { }
+                            track = null
+                            try { Thread.sleep(80L) } catch (_: InterruptedException) { }
+                            continue
+                        }
+                    } else {
+                        try { track?.release() } catch (_: Throwable) { }
+                        track = null
+                        try { Thread.sleep(80L) } catch (_: InterruptedException) { }
+                        continue
+                    }
+                }
+
+                val blockStartNs = System.nanoTime()
+
+                // Snapshots paramètres une fois par bloc
+                bassDsp.applyParams(bassParamsRef.get())
+                synthDsp.applyParams(synthParamsRef.get())
+                synthDsp.setBpm(bpm)
+
+                val mixerList = mixerChannelsRef.get()
+                val mixerSize = mixerList.size
+                val chDrums = if (mixerSize > 0) mixerList[0] else null
+                val chBass = if (mixerSize > 1) mixerList[1] else null
+                val chSynth = if (mixerSize > 2) mixerList[2] else null
+                val chMaster = if (mixerSize > 3) mixerList[3] else null
+                val anyBusSolo = (chDrums?.solo == true) || (chBass?.solo == true) || (chSynth?.solo == true)
+
+                val rack = fxRackRef.get()
+                val fxDrumsSlots = rack[MixerBus.DRUMS] ?: emptyFxSlots
+                val fxBassSlots = rack[MixerBus.BASS] ?: emptyFxSlots
+                val fxSynthSlots = rack[MixerBus.SYNTH] ?: emptyFxSlots
+                val fxMasterSlots = rack[MixerBus.MASTER] ?: emptyFxSlots
+                val drumsFxActive = drumsFx.hasActiveEffect(fxDrumsSlots)
+                val bassFxActive = bassFx.hasActiveEffect(fxBassSlots)
+                val synthFxActive = synthFx.hasActiveEffect(fxSynthSlots)
+                val masterFxActive = masterFx.hasActiveEffect(fxMasterSlots)
+
+                // File de commandes lock-free côté audio
+                while (commandQueue.poll(cmd)) {
+                    when (cmd.type) {
+                        LockFreeCommandQueue.Type.TRIGGER_PAD -> spawnPadVoice(cmd.intArg, cmd.floatArg1, cmd.floatArg2)
+                        LockFreeCommandQueue.Type.BASS_NOTE_ON -> {
+                            val midi = cmd.intArg and 0xFF
+                            val flags = cmd.intArg shr 8
+                            val acc = (flags and 1) != 0
+                            val sld = (flags and 2) != 0
+                            bassDsp.noteOn(midi, cmd.floatArg1, cmd.floatArg2, acc, sld, gateSamples = 0L)
+                        }
+                        LockFreeCommandQueue.Type.BASS_NOTE_OFF -> bassDsp.noteOff()
+                        LockFreeCommandQueue.Type.SYNTH_NOTE_ON -> synthDsp.noteOn(cmd.intArg, cmd.floatArg1, cmd.floatArg2, gateSamples = 0L)
+                        LockFreeCommandQueue.Type.SYNTH_NOTE_OFF -> synthDsp.noteOff(cmd.intArg)
+                        LockFreeCommandQueue.Type.SYNTH_ALL_OFF -> synthDsp.releaseAllNotes()
+                        LockFreeCommandQueue.Type.SET_PLAYING -> {
+                            val wantPlay = cmd.intArg == 1
+                            val withCi = cmd.floatArg1 > 0.5f
+                            if (wantPlay && !isPlaying) {
+                                isPlaying = true
+                                globalStep = -1L
                                 val pat = patternSnapRef.get()
-                                isCountingIn = true
-                                countInRemainingSteps = pat.beatsPerBar * pat.stepsPerBeat
-                                countInBeatRemaining = pat.beatsPerBar
-                            } else {
+                                stepSampleAccum = SequencerMath.samplesPerStepDouble(currentSampleRate, bpm, pat.stepsPerBeat)
+                                if (withCi || countInEnabled) {
+                                    isCountingIn = true
+                                    countInRemainingSteps = pat.beatsPerBar * pat.stepsPerBeat
+                                    countInBeatRemaining = pat.beatsPerBar
+                                } else {
+                                    isCountingIn = false
+                                    countInBeatRemaining = 0
+                                }
+                            } else if (!wantPlay) {
+                                isPlaying = false
                                 isCountingIn = false
                                 countInBeatRemaining = 0
+                                bassDsp.noteOff()
+                                synthDsp.releaseAllNotes()
                             }
-                        } else if (!wantPlay) {
+                        }
+                        LockFreeCommandQueue.Type.STOP_RESET -> {
                             isPlaying = false
                             isCountingIn = false
                             countInBeatRemaining = 0
-                            bassDsp.noteOff()
-                            synthDsp.releaseAllNotes()
+                            globalStep = -1L
+                            currentPatternStep = -1
+                            barCount = 0L
+                            stepSampleAccum = 0.0
+                            killAllVoices(clearDelay = false)
                         }
-                    }
-                    LockFreeCommandQueue.Type.STOP_RESET -> {
-                        isPlaying = false
-                        isCountingIn = false
-                        countInBeatRemaining = 0
-                        globalStep = -1L
-                        currentPatternStep = -1
-                        barCount = 0L
-                        stepSampleAccum = 0.0
-                        killAllVoices(clearDelay = false)
-                    }
-                    LockFreeCommandQueue.Type.PANIC -> {
-                        isPlaying = false
-                        isCountingIn = false
-                        killAllVoices(clearDelay = true)
-                        clipFlag = false
-                    }
-                    LockFreeCommandQueue.Type.SET_TEMPO -> bpm = cmd.intArg.coerceIn(MIN_BPM, MAX_BPM)
-                    LockFreeCommandQueue.Type.SET_SWING -> swingPercent = cmd.intArg.coerceIn(50, 75)
-                    LockFreeCommandQueue.Type.SET_MASTER_GAIN -> masterGain = cmd.floatArg1.coerceIn(0f, 1.2f)
-                    LockFreeCommandQueue.Type.SET_METRONOME -> metronomeEnabled = cmd.intArg == 1
-                    LockFreeCommandQueue.Type.SET_COUNT_IN -> countInEnabled = cmd.intArg == 1
-                    LockFreeCommandQueue.Type.CLEAR_CLIP -> clipFlag = false
-                    LockFreeCommandQueue.Type.RESET_UNDERRUNS -> underrunBaseline.set(runCatching { track?.underrunCount ?: 0 }.getOrDefault(0))
-                    LockFreeCommandQueue.Type.PREVIEW_SAMPLE -> {
-                        previewSampleRef.get()?.let { spawnPreviewVoice(it) }
-                    }
-                    LockFreeCommandQueue.Type.NONE -> Unit
-                }
-            }
-
-            val pat = patternSnapRef.get()
-            val samplesPerStep = SequencerMath.samplesPerStepDouble(currentSampleRate, bpm, pat.stepsPerBeat)
-            val delayFrames = (samplesPerStep * 3.0).toInt().coerceIn(512, maxDelaySamples - 1)
-            val delayFb = 0.42f
-            val scDecay = exp(-1.0 / (0.19 * currentSampleRate)).toFloat()
-
-            // Gains / Pans par bus
-            val drumsActive = if (anyBusSolo) (chDrums?.solo == true) else (chDrums?.muted != true)
-            val bassActive = if (anyBusSolo) (chBass?.solo == true) else (chBass?.muted != true)
-            val synthActive = if (anyBusSolo) (chSynth?.solo == true) else (chSynth?.muted != true)
-
-            val dVol = if (drumsActive) (chDrums?.volume ?: 0.9f) else 0f
-            val dPanA = (((chDrums?.pan ?: 0f) + 1f) * 0.25f) * PI
-            val dGL = (dVol * cos(dPanA)).toFloat()
-            val dGR = (dVol * sin(dPanA)).toFloat()
-
-            val bVol = if (bassActive) (chBass?.volume ?: 0.85f) else 0f
-            val bPanA = (((chBass?.pan ?: 0f) + 1f) * 0.25f) * PI
-            val bGL = (bVol * cos(bPanA)).toFloat()
-            val bGR = (bVol * sin(bPanA)).toFloat()
-
-            val sVol = if (synthActive) (chSynth?.volume ?: 0.75f) else 0f
-            val sPanA = (((chSynth?.pan ?: 0f) + 1f) * 0.25f) * PI
-            val sGL = (sVol * cos(sPanA)).toFloat()
-            val sGR = (sVol * sin(sPanA)).toFloat()
-
-            val masterBusGain = (chMaster?.volume ?: masterGain) * (if (chMaster?.muted == true) 0f else 1f)
-
-            var blockDrumsPeak = 0f
-            var blockBassPeak = 0f
-            var blockSynthPeak = 0f
-            var blockMasterPeak = 0f
-            var activeVoicesCount = 0
-
-            for (i in 0 until actualBlockFrames) {
-                if (isPlaying) {
-                    stepSampleAccum += 1.0
-                    if (stepSampleAccum >= samplesPerStep) {
-                        stepSampleAccum -= samplesPerStep
-                        globalStep++
-                        triggerSequencerStep(globalStep, samplesPerStep)
-                    }
-                    val stepFrac = if (globalStep < 0L) 0.0 else (globalStep % pat.lengthSteps).toDouble() + (stepSampleAccum / samplesPerStep)
-                    exactStepBits.set(java.lang.Double.doubleToRawLongBits(stepFrac))
-                }
-
-                for (sh in scheduled) {
-                    if (sh.active) {
-                        if (sh.framesRemaining <= 0L) {
-                            sh.active = false
-                            spawnPadVoice(sh.padIndex, sh.velocity, sh.pitchCents)
-                        } else {
-                            sh.framesRemaining--
+                        LockFreeCommandQueue.Type.PANIC -> {
+                            isPlaying = false
+                            isCountingIn = false
+                            testSineEnabled = false
+                            killAllVoices(clearDelay = true)
+                            clipFlag = false
                         }
+                        LockFreeCommandQueue.Type.SET_TEMPO -> bpm = cmd.intArg.coerceIn(MIN_BPM, MAX_BPM)
+                        LockFreeCommandQueue.Type.SET_SWING -> swingPercent = cmd.intArg.coerceIn(50, 75)
+                        LockFreeCommandQueue.Type.SET_MASTER_GAIN -> masterGain = cmd.floatArg1.coerceIn(0f, 1.2f)
+                        LockFreeCommandQueue.Type.SET_METRONOME -> metronomeEnabled = cmd.intArg == 1
+                        LockFreeCommandQueue.Type.SET_COUNT_IN -> countInEnabled = cmd.intArg == 1
+                        LockFreeCommandQueue.Type.CLEAR_CLIP -> clipFlag = false
+                        LockFreeCommandQueue.Type.RESET_UNDERRUNS -> {
+                            try {
+                                underrunBaseline.set(track?.underrunCount ?: 0)
+                            } catch (_: Throwable) { }
+                            lastObservedUnderruns = 0
+                        }
+                        LockFreeCommandQueue.Type.PREVIEW_SAMPLE -> {
+                            previewSampleRef.get()?.let { spawnSimpleVoice(it, 1.0f) }
+                        }
+                        LockFreeCommandQueue.Type.SET_TEST_SINE -> {
+                            testSineEnabled = cmd.intArg == 1
+                        }
+                        LockFreeCommandQueue.Type.NONE -> Unit
                     }
                 }
 
-                sidechainEnv *= scDecay
+                val pat = patternSnapRef.get()
+                val samplesPerStep = SequencerMath.samplesPerStepDouble(currentSampleRate, bpm, pat.stepsPerBeat)
+                val delayFrames = (samplesPerStep * 3.0).toInt().coerceIn(512, maxDelaySamples - 1)
+                val delayFb = 0.42f
 
-                // ---- Bus 1 : Batterie ----
-                var drumL = 0f
-                var drumR = 0f
-                var sendAL = 0f
-                var sendAR = 0f
-                var sendBL = 0f
-                var sendBR = 0f
+                val drumsActive = if (anyBusSolo) (chDrums?.solo == true) else (chDrums?.muted != true)
+                val bassActive = if (anyBusSolo) (chBass?.solo == true) else (chBass?.muted != true)
+                val synthActive = if (anyBusSolo) (chSynth?.solo == true) else (chSynth?.muted != true)
 
-                for (v in voices) {
-                    if (!v.active) continue
-                    val buf = v.sample
-                    val idx0 = v.pos.toInt().coerceIn(0, buf.size - 1)
-                    val idx1 = if (v.reverse) (idx0 - 1).coerceAtLeast(0) else (idx0 + 1).coerceAtMost(buf.size - 1)
-                    val frac = abs(v.pos - idx0).toFloat()
-                    var s = buf[idx0] + (buf[idx1] - buf[idx0]) * frac
+                val dVol = if (drumsActive) (chDrums?.volume ?: 0.9f) else 0f
+                val dPan = chDrums?.pan ?: 0f
+                val targetDGL = dVol * FastDsp.panGainL(dPan)
+                val targetDGR = dVol * FastDsp.panGainR(dPan)
+                val dSendA = chDrums?.sendA ?: 0f
+                val dSendB = chDrums?.sendB ?: 0f
 
-                    if (v.drive > 0.01f) {
-                        s = tanh((s * (1f + v.drive * 3f)).toDouble()).toFloat()
-                    }
-                    if (!v.filterBypass) {
-                        val a = v.filterAlpha
-                        val r = v.filterRes
-                        val hp1 = s - v.filterLp - r * v.filterBp
-                        v.filterBp += a * hp1
-                        v.filterLp += a * v.filterBp
-                        val hp2 = s - v.filterLp - r * v.filterBp
-                        v.filterBp += a * hp2
-                        v.filterLp += a * v.filterBp
-                        if (!v.filterLp.isFinite() || !v.filterBp.isFinite()) {
-                            v.filterLp = 0f
-                            v.filterBp = 0f
-                        } else {
-                            s = v.filterLp.coerceIn(-4f, 4f)
+                val bVol = if (bassActive) (chBass?.volume ?: 0.85f) else 0f
+                val bPan = chBass?.pan ?: 0f
+                val targetBGL = bVol * FastDsp.panGainL(bPan)
+                val targetBGR = bVol * FastDsp.panGainR(bPan)
+                val bSendA = chBass?.sendA ?: 0f
+                val bSendB = chBass?.sendB ?: 0f
+
+                val sVol = if (synthActive) (chSynth?.volume ?: 0.75f) else 0f
+                val sPan = chSynth?.pan ?: 0f
+                val targetSGL = sVol * FastDsp.panGainL(sPan)
+                val targetSGR = sVol * FastDsp.panGainR(sPan)
+                val sSendA = chSynth?.sendA ?: 0f
+                val sSendB = chSynth?.sendB ?: 0f
+
+                val targetMasterGain = (chMaster?.volume ?: masterGain) * (if (chMaster?.muted == true) 0f else 1f)
+                val padsSnapshot = padSnapRef.get()
+
+                var blockDrumsPeak = 0f
+                var blockBassPeak = 0f
+                var blockSynthPeak = 0f
+                var blockMasterPeak = 0f
+
+                for (i in 0 until actualBlockFrames) {
+                    if (isPlaying) {
+                        stepSampleAccum += 1.0
+                        if (stepSampleAccum >= samplesPerStep) {
+                            stepSampleAccum -= samplesPerStep
+                            globalStep++
+                            triggerSequencerStep(globalStep, samplesPerStep)
                         }
+                        val stepFrac = if (globalStep < 0L) 0.0 else (globalStep % pat.lengthSteps).toDouble() + (stepSampleAccum / samplesPerStep)
+                        exactStepBits.set(java.lang.Double.doubleToRawLongBits(stepFrac))
                     }
 
-                    when (v.envStage) {
-                        0 -> {
-                            v.envPos += 1f
-                            v.envLevel = (v.envPos / v.attackSamples).coerceIn(0f, 1f)
-                            if (v.envPos >= v.attackSamples) {
-                                v.envStage = 1
-                                v.envPos = 0f
+                    for (si in 0 until MAX_SCHEDULED_HITS) {
+                        val sh = scheduled[si]
+                        if (sh.active) {
+                            if (sh.framesRemaining <= 0L) {
+                                sh.active = false
+                                spawnPadVoice(sh.padIndex, sh.velocity, sh.pitchCents)
+                            } else {
+                                sh.framesRemaining--
                             }
                         }
-                        1 -> {
-                            v.envPos += 1f
-                            v.envLevel = 1f
-                            if (v.envPos >= v.holdSamples) {
-                                v.envStage = 2
-                                v.envPos = 0f
-                            }
-                        }
-                        2 -> {
-                            v.envPos += 1f
-                            v.envLevel = exp(-v.envPos * 5.0 / v.decaySamples).toFloat()
-                            if (v.envLevel < 0.001f || v.envPos >= v.decaySamples * 1.4f) {
+                    }
+
+                    // Lissage 1-pôle des gains et panoramiques de bus
+                    smoothDGL += (targetDGL - smoothDGL) * paramSmoothCoeff
+                    smoothDGR += (targetDGR - smoothDGR) * paramSmoothCoeff
+                    smoothBGL += (targetBGL - smoothBGL) * paramSmoothCoeff
+                    smoothBGR += (targetBGR - smoothBGR) * paramSmoothCoeff
+                    smoothSGL += (targetSGL - smoothSGL) * paramSmoothCoeff
+                    smoothSGR += (targetSGR - smoothSGR) * paramSmoothCoeff
+                    smoothMasterGain += (targetMasterGain - smoothMasterGain) * paramSmoothCoeff
+
+                    sidechainEnv *= scDecay
+
+                    // ---- Bus 1 : Batterie (32 voix max) ----
+                    var drumL = 0f
+                    var drumR = 0f
+                    var sendAL = 0f
+                    var sendAR = 0f
+                    var sendBL = 0f
+                    var sendBR = 0f
+
+                    for (vi in 0 until MAX_VOICES) {
+                        val v = voices[vi]
+                        if (!v.active) continue
+
+                        if (v.stealingPending) {
+                            v.stealFadeGain -= stealfadeStep
+                            if (v.stealFadeGain <= 0f) {
+                                val nextPad = v.pendingPad
+                                val nextVel = v.pendingVel
+                                val nextCents = v.pendingCents
+                                v.stealingPending = false
                                 v.active = false
+                                initPadVoiceImmediate(v, nextPad, nextVel, nextCents)
                                 continue
                             }
                         }
-                        else -> {
-                            v.envPos += 1f
-                            v.envLevel *= 0.96f
-                            if (v.envPos >= v.fadeSamples || v.envLevel < 0.001f) {
-                                v.active = false
-                                continue
+
+                        // Lissage dynamique volume/pan/filtre par voix
+                        if (!v.isMetronome && v.padIndex >= 0) {
+                            val pan = padsSnapshot.pan[v.padIndex]
+                            val pGain = v.velocity * padsSnapshot.volume[v.padIndex] * VOICE_HEADROOM
+                            v.targetGainL = pGain * FastDsp.panGainL(pan)
+                            v.targetGainR = pGain * FastDsp.panGainR(pan)
+                            v.gainL += (v.targetGainL - v.gainL) * paramSmoothCoeff
+                            v.gainR += (v.targetGainR - v.gainR) * paramSmoothCoeff
+                            val cut = padsSnapshot.filterCutoffHz[v.padIndex]
+                            if (cut < 17500f) {
+                                v.filterBypass = false
+                                val fNorm = cut.coerceIn(80f, maxPadCutoffHz) * piOverSr
+                                v.targetFilterAlpha = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
+                                v.filterAlpha += (v.targetFilterAlpha - v.filterAlpha) * paramSmoothCoeff
+                            } else {
+                                v.filterBypass = true
+                            }
+                        }
+
+                        val buf = v.sample
+                        val lastIdx = buf.size - 1
+                        val idx0 = v.pos.toInt().coerceIn(0, lastIdx)
+                        val idx1 = if (v.reverse) (idx0 - 1).coerceAtLeast(0) else (idx0 + 1).coerceAtMost(lastIdx)
+                        val frac = abs(v.pos - idx0).toFloat()
+                        var s = buf[idx0] + (buf[idx1] - buf[idx0]) * frac
+                        if (!s.isFinite()) s = 0f
+
+                        if (v.drive > 0.01f) {
+                            s = FastDsp.fastTanh(s * (1f + v.drive * 3f))
+                        }
+                        if (!v.filterBypass) {
+                            val a = v.filterAlpha
+                            val r = v.filterRes
+                            val hp1 = s - v.filterLp - r * v.filterBp
+                            v.filterBp += a * hp1
+                            v.filterLp += a * v.filterBp
+                            val hp2 = s - v.filterLp - r * v.filterBp
+                            v.filterBp += a * hp2
+                            v.filterLp += a * v.filterBp
+                            if (!v.filterLp.isFinite() || !v.filterBp.isFinite()) {
+                                v.filterLp = 0f
+                                v.filterBp = 0f
+                                s = 0f
+                            } else {
+                                s = v.filterLp.coerceIn(-4f, 4f)
+                            }
+                        }
+
+                        when (v.envStage) {
+                            0 -> {
+                                v.envPos += 1f
+                                v.envLevel = (v.envPos * v.attackStep).coerceIn(0f, 1f)
+                                if (v.envPos >= v.attackSamples) {
+                                    v.envStage = 1
+                                    v.envPos = 0f
+                                }
+                            }
+                            1 -> {
+                                v.envPos += 1f
+                                v.envLevel = 1f
+                                if (v.envPos >= v.holdSamples) {
+                                    v.envStage = 2
+                                    v.envPos = 0f
+                                }
+                            }
+                            2 -> {
+                                v.envPos += 1f
+                                v.envLevel *= v.decayMult
+                                if (v.envLevel < 0.001f || v.envPos >= v.decaySamples * 1.6f) {
+                                    v.active = false
+                                    continue
+                                }
+                            }
+                            else -> {
+                                v.envPos += 1f
+                                v.envLevel *= v.fadeMult
+                                if (v.envPos >= v.fadeSamples || v.envLevel < 0.001f) {
+                                    v.active = false
+                                    continue
+                                }
+                            }
+                        }
+
+                        val outS = s * v.envLevel * v.stealFadeGain
+                        val l = outS * v.gainL
+                        val r = outS * v.gainR
+                        drumL += l
+                        drumR += r
+                        if (v.sendA > 0.01f) {
+                            sendAL += l * v.sendA
+                            sendAR += r * v.sendA
+                        }
+                        if (v.sendB > 0.01f) {
+                            sendBL += l * v.sendB
+                            sendBR += r * v.sendB
+                        }
+
+                        if (v.reverse) {
+                            v.pos -= v.stepRate
+                            if (v.pos <= v.startPos) {
+                                if (v.loop) v.pos = v.endPos else v.active = false
+                            }
+                        } else {
+                            v.pos += v.stepRate
+                            if (v.pos >= v.endPos) {
+                                if (v.loop) v.pos = v.startPos else v.active = false
                             }
                         }
                     }
 
-                    val outS = s * v.envLevel
-                    val l = outS * v.gainL
-                    val r = outS * v.gainR
-                    drumL += l
-                    drumR += r
-                    if (v.sendA > 0.01f) {
-                        sendAL += l * v.sendA
-                        sendAR += r * v.sendA
-                    }
-                    if (v.sendB > 0.01f) {
-                        sendBL += l * v.sendB
-                        sendBR += r * v.sendB
-                    }
-
-                    if (v.reverse) {
-                        v.pos -= v.stepRate
-                        if (v.pos <= v.startPos) {
-                            if (v.loop) v.pos = v.endPos else v.active = false
-                        }
+                    val dOutL: Float
+                    val dOutR: Float
+                    if (drumsFxActive) {
+                        drumsFx.processStereo(drumL, drumR, fxDrumsSlots, bpm, 0f)
+                        dOutL = drumsFx.outL * smoothDGL
+                        dOutR = drumsFx.outR * smoothDGR
                     } else {
-                        v.pos += v.stepRate
-                        if (v.pos >= v.endPos) {
-                            if (v.loop) v.pos = v.startPos else v.active = false
+                        dOutL = drumL * smoothDGL
+                        dOutR = drumR * smoothDGR
+                    }
+                    val dPk = maxOf(abs(dOutL), abs(dOutR))
+                    if (dPk > blockDrumsPeak) blockDrumsPeak = dPk
+                    if (dSendA > 0.005f) {
+                        sendAL += dOutL * dSendA
+                        sendAR += dOutR * dSendA
+                    }
+                    if (dSendB > 0.005f) {
+                        sendBL += dOutL * dSendB
+                        sendBR += dOutR * dSendB
+                    }
+
+                    // ---- Bus 2 : Basse ----
+                    val bassMono = bassDsp.processSample()
+                    val bOutL: Float
+                    val bOutR: Float
+                    if (bassFxActive && (bassMono != 0f || bassDsp.isActive)) {
+                        bassFx.processStereo(bassMono, bassMono, fxBassSlots, bpm, sidechainEnv)
+                        bOutL = bassFx.outL * smoothBGL
+                        bOutR = bassFx.outR * smoothBGR
+                    } else if (bassFxActive) {
+                        bassFx.processStereo(0f, 0f, fxBassSlots, bpm, sidechainEnv)
+                        bOutL = bassFx.outL * smoothBGL
+                        bOutR = bassFx.outR * smoothBGR
+                    } else {
+                        bOutL = bassMono * smoothBGL
+                        bOutR = bassMono * smoothBGR
+                    }
+                    val bPk = maxOf(abs(bOutL), abs(bOutR))
+                    if (bPk > blockBassPeak) blockBassPeak = bPk
+                    if (bSendA > 0.005f) {
+                        sendAL += bOutL * bSendA
+                        sendAR += bOutR * bSendA
+                    }
+                    if (bSendB > 0.005f) {
+                        sendBL += bOutL * bSendB
+                        sendBR += bOutR * bSendB
+                    }
+
+                    // ---- Bus 3 : Synthé ----
+                    val synthMono = synthDsp.processSample()
+                    val sOutL: Float
+                    val sOutR: Float
+                    if (synthFxActive) {
+                        synthFx.processStereo(synthMono, synthMono, fxSynthSlots, bpm, sidechainEnv)
+                        sOutL = synthFx.outL * smoothSGL
+                        sOutR = synthFx.outR * smoothSGR
+                    } else {
+                        sOutL = synthMono * smoothSGL
+                        sOutR = synthMono * smoothSGR
+                    }
+                    val sPk = maxOf(abs(sOutL), abs(sOutR))
+                    if (sPk > blockSynthPeak) blockSynthPeak = sPk
+                    if (sSendA > 0.005f) {
+                        sendAL += sOutL * sSendA
+                        sendAR += sOutR * sSendA
+                    }
+                    if (sSendB > 0.005f) {
+                        sendBL += sOutL * sSendB
+                        sendBR += sOutR * sSendB
+                    }
+
+                    // ---- Bus Aux A : Écho ping-pong (bypassé si inactif & queue terminée) ----
+                    var auxDL = 0f
+                    var auxDR = 0f
+                    if (abs(sendAL) > 0.0005f || abs(sendAR) > 0.0005f) {
+                        auxATailRemaining = delayFrames * 3
+                    }
+                    if (auxATailRemaining > 0) {
+                        var readIdx = delayWrite - delayFrames
+                        if (readIdx < 0) readIdx += maxDelaySamples
+                        auxDL = delayL[readIdx]
+                        auxDR = delayR[readIdx]
+                        val writeL = sendAL + auxDR * delayFb
+                        val writeR = sendAR + auxDL * delayFb
+                        if (!writeL.isFinite() || !writeR.isFinite()) {
+                            delayL.fill(0f)
+                            delayR.fill(0f)
+                            auxDL = 0f
+                            auxDR = 0f
+                            auxATailRemaining = 0
+                        } else {
+                            delayL[delayWrite] = writeL.coerceIn(-2f, 2f)
+                            delayR[delayWrite] = writeR.coerceIn(-2f, 2f)
+                            delayWrite = if (delayWrite + 1 >= maxDelaySamples) 0 else delayWrite + 1
+                            auxATailRemaining--
                         }
                     }
+
+                    // ---- Bus Aux B : Réverb salle (bypassée si inactive & queue terminée) ----
+                    var revL = 0f
+                    var revR = 0f
+                    val revIn = (sendBL + sendBR) * 0.35f
+                    if (abs(revIn) > 0.0005f) {
+                        auxBTailRemaining = currentSampleRate * 2
+                    }
+                    if (auxBTailRemaining > 0) {
+                        var nanDetected = false
+                        for (c in 0 until 4) {
+                            val bufL = combsL[c]
+                            val iL = combIdxL[c]
+                            val oL = bufL[iL]
+                            val stL = oL * (1f - combDamp) + combStoreL[c] * combDamp
+                            val nextL = revIn + stL * combFb
+                            if (!nextL.isFinite()) {
+                                nanDetected = true
+                                break
+                            }
+                            combStoreL[c] = stL
+                            bufL[iL] = nextL.coerceIn(-2f, 2f)
+                            combIdxL[c] = if (iL + 1 >= bufL.size) 0 else iL + 1
+                            revL += oL
+
+                            val bufR = combsR[c]
+                            val iR = combIdxR[c]
+                            val oR = bufR[iR]
+                            val stR = oR * (1f - combDamp) + combStoreR[c] * combDamp
+                            val nextR = revIn + stR * combFb
+                            if (!nextR.isFinite()) {
+                                nanDetected = true
+                                break
+                            }
+                            combStoreR[c] = stR
+                            bufR[iR] = nextR.coerceIn(-2f, 2f)
+                            combIdxR[c] = if (iR + 1 >= bufR.size) 0 else iR + 1
+                            revR += oR
+                        }
+                        if (nanDetected) {
+                            for (c in 0 until 4) {
+                                combsL[c].fill(0f)
+                                combsR[c].fill(0f)
+                                combStoreL[c] = 0f
+                                combStoreR[c] = 0f
+                            }
+                            revL = 0f
+                            revR = 0f
+                            auxBTailRemaining = 0
+                        } else {
+                            auxBTailRemaining--
+                        }
+                    }
+
+                    // ---- Bus Master ----
+                    var sumL = (dOutL + bOutL + sOutL) * 0.85f + auxDL * 0.34f + revL * 0.14f
+                    var sumR = (dOutR + bOutR + sOutR) * 0.85f + auxDR * 0.34f + revR * 0.14f
+
+                    // Test sinus 440 Hz (-12 dB) avec rampe douce 10 ms
+                    if (testSineEnabled) {
+                        testSineGain = (testSineGain + testSineFadeStep).coerceAtMost(1f)
+                    } else if (testSineGain > 0f) {
+                        testSineGain = (testSineGain - testSineFadeStep).coerceAtLeast(0f)
+                    }
+                    if (testSineGain > 0f) {
+                        testSinePhase += testSineInc
+                        if (testSinePhase >= 1f) testSinePhase -= 1f
+                        val tone = FastDsp.fastSin01(testSinePhase) * 0.25f * testSineGain
+                        sumL += tone
+                        sumR += tone
+                    }
+
+                    val preMasterL: Float
+                    val preMasterR: Float
+                    if (masterFxActive) {
+                        masterFx.processStereo(sumL, sumR, fxMasterSlots, bpm, 0f)
+                        preMasterL = masterFx.outL * smoothMasterGain
+                        preMasterR = masterFx.outR * smoothMasterGain
+                    } else {
+                        preMasterL = sumL * smoothMasterGain
+                        preMasterR = sumR * smoothMasterGain
+                    }
+
+                    var rawL = FastDsp.sanitize(preMasterL)
+                    var rawR = FastDsp.sanitize(preMasterR)
+
+                    // Filtre DC 1-pôle avant limiteur
+                    val dcL = rawL - dcPrevInL + 0.995f * dcPrevOutL
+                    dcPrevInL = rawL
+                    if (dcL.isFinite()) dcPrevOutL = dcL else { dcPrevInL = 0f; dcPrevOutL = 0f }
+                    val dcR = rawR - dcPrevInR + 0.995f * dcPrevOutR
+                    dcPrevInR = rawR
+                    if (dcR.isFinite()) dcPrevOutR = dcR else { dcPrevInR = 0f; dcPrevOutR = 0f }
+
+                    val cleanL = dcPrevOutL
+                    val cleanR = dcPrevOutR
+                    val rawPeak = maxOf(abs(cleanL), abs(cleanR))
+                    if (rawPeak > 1.02f) clipFlag = true
+                    if (rawPeak > blockMasterPeak) blockMasterPeak = rawPeak
+
+                    // Limiteur doux master strictement borné dans [-0.995, 0.995]
+                    val outL = FastDsp.softLimit(cleanL)
+                    val outR = FastDsp.softLimit(cleanR)
+
+                    val base = i * 2
+                    outBuffer[base] = outL
+                    outBuffer[base + 1] = outR
                 }
 
-                drumsFx.processStereo(drumL, drumR, fxDrumsSlots, bpm, 0f)
-                val dOutL = drumsFx.outL * dGL
-                val dOutR = drumsFx.outR * dGR
-                val dPk = maxOf(abs(dOutL), abs(dOutR))
-                if (dPk > blockDrumsPeak) blockDrumsPeak = dPk
-                sendAL += dOutL * (chDrums?.sendA ?: 0f)
-                sendAR += dOutR * (chDrums?.sendA ?: 0f)
-                sendBL += dOutL * (chDrums?.sendB ?: 0f)
-                sendBR += dOutR * (chDrums?.sendB ?: 0f)
-
-                // ---- Bus 2 : Basse ----
-                val bassMono = bassDsp.processSample()
-                bassFx.processStereo(bassMono, bassMono, fxBassSlots, bpm, sidechainEnv)
-                val bOutL = bassFx.outL * bGL
-                val bOutR = bassFx.outR * bGR
-                val bPk = maxOf(abs(bOutL), abs(bOutR))
-                if (bPk > blockBassPeak) blockBassPeak = bPk
-                sendAL += bOutL * (chBass?.sendA ?: 0f)
-                sendAR += bOutR * (chBass?.sendA ?: 0f)
-                sendBL += bOutL * (chBass?.sendB ?: 0f)
-                sendBR += bOutR * (chBass?.sendB ?: 0f)
-
-                // ---- Bus 3 : Synthé ----
-                val synthMono = synthDsp.processSample()
-                synthFx.processStereo(synthMono, synthMono, fxSynthSlots, bpm, sidechainEnv)
-                val sOutL = synthFx.outL * sGL
-                val sOutR = synthFx.outR * sGR
-                val sPk = maxOf(abs(sOutL), abs(sOutR))
-                if (sPk > blockSynthPeak) blockSynthPeak = sPk
-                sendAL += sOutL * (chSynth?.sendA ?: 0f)
-                sendAR += sOutR * (chSynth?.sendA ?: 0f)
-                sendBL += sOutL * (chSynth?.sendB ?: 0f)
-                sendBR += sOutR * (chSynth?.sendB ?: 0f)
-
-                // ---- Bus Aux A : Écho ping-pong synchronisé ----
-                var readIdx = delayWrite - delayFrames
-                if (readIdx < 0) readIdx += maxDelaySamples
-                val auxDL = delayL[readIdx]
-                val auxDR = delayR[readIdx]
-                delayL[delayWrite] = (sendAL + auxDR * delayFb).coerceIn(-2f, 2f)
-                delayR[delayWrite] = (sendAR + auxDL * delayFb).coerceIn(-2f, 2f)
-                delayWrite++
-                if (delayWrite >= maxDelaySamples) delayWrite = 0
-
-                // ---- Bus Aux B : Réverb salle ----
-                var revL = 0f
-                var revR = 0f
-                val revIn = (sendBL + sendBR) * 0.35f
-                for (c in 0 until 4) {
-                    val bufL = combsL[c]
-                    val iL = combIdxL[c]
-                    val oL = bufL[iL]
-                    combStoreL[c] = oL * (1f - combDamp) + combStoreL[c] * combDamp
-                    bufL[iL] = (revIn + combStoreL[c] * combFb).coerceIn(-2f, 2f)
-                    combIdxL[c] = if (iL + 1 >= bufL.size) 0 else iL + 1
-                    revL += oL
-
-                    val bufR = combsR[c]
-                    val iR = combIdxR[c]
-                    val oR = bufR[iR]
-                    combStoreR[c] = oR * (1f - combDamp) + combStoreR[c] * combDamp
-                    bufR[iR] = (revIn + combStoreR[c] * combFb).coerceIn(-2f, 2f)
-                    combIdxR[c] = if (iR + 1 >= bufR.size) 0 else iR + 1
-                    revR += oR
+                var activeVoicesCount = synthDsp.activeVoiceCount()
+                if (bassDsp.isActive) activeVoicesCount++
+                for (vi in 0 until MAX_VOICES) {
+                    if (voices[vi].active) activeVoicesCount++
                 }
 
-                // ---- Bus Master ----
-                val sumL = (dOutL + bOutL + sOutL) * 0.76f + auxDL * 0.36f + revL * 0.14f
-                val sumR = (dOutR + bOutR + sOutR) * 0.76f + auxDR * 0.36f + revR * 0.14f
-                masterFx.processStereo(sumL, sumR, fxMasterSlots, bpm, 0f)
+                val procEndNs = System.nanoTime()
+                val blockDurationNs = (actualBlockFrames.toDouble() / currentSampleRate.toDouble()) * 1_000_000_000.0
+                val load = ((procEndNs - blockStartNs).toDouble() / blockDurationNs * 100.0).toFloat().coerceIn(0f, 100f)
+                cpuLoadEma = cpuLoadEma * 0.85f + load * 0.15f
 
-                var rawL = masterFx.outL * masterBusGain
-                var rawR = masterFx.outR * masterBusGain
-                if (!rawL.isFinite()) rawL = 0f
-                if (!rawR.isFinite()) rawR = 0f
+                drumsPeakHold = maxOf(blockDrumsPeak, drumsPeakHold * 0.86f)
+                bassPeakHold = maxOf(blockBassPeak, bassPeakHold * 0.86f)
+                synthPeakHold = maxOf(blockSynthPeak, synthPeakHold * 0.86f)
+                masterPeakHold = maxOf(blockMasterPeak, masterPeakHold * 0.88f)
 
-                // Filtre DC 1-pôle avant limiteur pour supprimer tout offset basse fréquence
-                val dcL = rawL - dcPrevInL + 0.995f * dcPrevOutL
-                dcPrevInL = rawL
-                dcPrevOutL = if (dcL.isFinite()) dcL else 0f
-                val dcR = rawR - dcPrevInR + 0.995f * dcPrevOutR
-                dcPrevInR = rawR
-                dcPrevOutR = if (dcR.isFinite()) dcR else 0f
+                val activeTrack = track
+                if (activeTrack == null) {
+                    restartRequested = true
+                    continue
+                }
 
-                val cleanL = dcPrevOutL
-                val cleanR = dcPrevOutR
-                val rawPeak = maxOf(abs(cleanL), abs(cleanR))
-                if (rawPeak > 1.05f) clipFlag = true
-                if (rawPeak > blockMasterPeak) blockMasterPeak = rawPeak
+                // Écriture bloquante complète avec vérification du retour (gère les écritures partielles)
+                var offset = 0
+                val totalFloats = outBuffer.size
+                var writeFailed = false
+                while (offset < totalFloats && running) {
+                    val written = try {
+                        activeTrack.write(outBuffer, offset, totalFloats - offset, AudioTrack.WRITE_BLOCKING)
+                    } catch (_: Throwable) {
+                        -1
+                    }
+                    if (written < 0) {
+                        writeFailed = true
+                        break
+                    }
+                    if (written == 0) {
+                        // Tampon non prêt : courte pause défensive pour éviter une boucle chaude
+                        try { Thread.sleep(2L) } catch (_: InterruptedException) { }
+                        break
+                    }
+                    offset += written
+                }
+                if (writeFailed) {
+                    restartRequested = true
+                    try { Thread.sleep(30L) } catch (_: InterruptedException) { }
+                    continue
+                }
 
-                val outL = tanh(cleanL.toDouble()).toFloat().coerceIn(-0.995f, 0.995f)
-                val outR = tanh(cleanR.toDouble()).toFloat().coerceIn(-0.995f, 0.995f)
+                val nowNs = System.nanoTime()
+                if (nowNs - lastStatsPushNs >= STATS_INTERVAL_NS) {
+                    lastStatsPushNs = nowNs
+                    val rawUnderruns = try { activeTrack.underrunCount } catch (_: Throwable) { 0 }
+                    val underruns = (rawUnderruns - underrunBaseline.get()).coerceAtLeast(0)
+                    var framesCount = try { activeTrack.bufferSizeInFrames } catch (_: Throwable) { actualBlockFrames }
+                    if (framesCount < 1) framesCount = actualBlockFrames
 
-                val base = i * 2
-                outBuffer[base] = outL
-                outBuffer[base + 1] = outR
+                    // Agrandissement automatique du tampon si getUnderrunCount monte
+                    if (underruns > lastObservedUnderruns && (nowNs - lastAutoGrowNs) > AUTO_GROW_COOLDOWN_NS) {
+                        lastObservedUnderruns = underruns
+                        val maxFrames = maxOf(nativeBurstFrames * 24, 16384)
+                        val capFrames = try { activeTrack.bufferCapacityInFrames } catch (_: Throwable) { maxFrames }
+                        val ceiling = minOf(maxFrames, capFrames.coerceAtLeast(framesCount))
+                        if (framesCount < ceiling) {
+                            val grown = minOf(framesCount + nativeBurstFrames * 2, ceiling)
+                            val applied = try { activeTrack.setBufferSizeInFrames(grown) } catch (_: Throwable) { -1 }
+                            if (applied > framesCount) {
+                                framesCount = applied
+                                autoGrowCounter.incrementAndGet()
+                                lastAutoGrowNs = nowNs
+                            }
+                        }
+                    }
+
+                    val estLatency = (framesCount.toFloat() / currentSampleRate.toFloat()) * 1000f
+                    val usedMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(0)
+                    val maxMb = (runtime.maxMemory() / (1024L * 1024L)).toInt().coerceAtLeast(1)
+
+                    _stats.value = AudioEngineStats(
+                        isRunning = true,
+                        isPlaying = isPlaying,
+                        isCountingIn = isCountingIn,
+                        countInBeatRemaining = countInBeatRemaining,
+                        currentStep = currentPatternStep,
+                        barCount = barCount,
+                        sampleRate = currentSampleRate,
+                        bufferFrames = framesCount,
+                        nativeBurstFrames = nativeBurstFrames,
+                        estimatedLatencyMs = estLatency,
+                        underrunCount = underruns,
+                        autoBufferGrowCount = autoGrowCounter.get(),
+                        cpuLoadPercent = cpuLoadEma,
+                        activeVoices = activeVoicesCount,
+                        drumsPeak = drumsPeakHold.coerceIn(0f, 1.2f),
+                        bassPeak = bassPeakHold.coerceIn(0f, 1.2f),
+                        synthPeak = synthPeakHold.coerceIn(0f, 1.2f),
+                        masterPeak = masterPeakHold.coerceIn(0f, 1.2f),
+                        isClipping = clipFlag,
+                        hasAudioFocus = hasFocus.get() == 1,
+                        currentExactStep = exactStepPosition(),
+                        patternAdvanceCount = patternAdvanceCounter.get(),
+                        usedMemoryMb = usedMb,
+                        maxMemoryMb = maxMb,
+                        testSineEnabled = testSineEnabled,
+                        isStableMode = !lowLatencyMode,
+                    )
+                }
             }
-
-            for (v in voices) {
-                if (v.active) activeVoicesCount++
-            }
-
-            val procEndNs = System.nanoTime()
-            val blockDurationNs = (actualBlockFrames.toDouble() / currentSampleRate.toDouble()) * 1_000_000_000.0
-            val load = ((procEndNs - blockStartNs).toDouble() / blockDurationNs * 100.0).toFloat().coerceIn(0f, 100f)
-            cpuLoadEma = cpuLoadEma * 0.85f + load * 0.15f
-
-            drumsPeakHold = maxOf(blockDrumsPeak, drumsPeakHold * 0.86f)
-            bassPeakHold = maxOf(blockBassPeak, bassPeakHold * 0.86f)
-            synthPeakHold = maxOf(blockSynthPeak, synthPeakHold * 0.86f)
-            masterPeakHold = maxOf(blockMasterPeak, masterPeakHold * 0.88f)
-
-            val activeTrack = track
-            val written = if (activeTrack != null) {
-                runCatching { activeTrack.write(outBuffer, 0, outBuffer.size, AudioTrack.WRITE_BLOCKING) }.getOrDefault(-1)
-            } else -1
-            if (written < 0) {
-                // Récupération automatique (ex. casque Bluetooth débranché / ERROR_DEAD_OBJECT)
-                restartRequested = true
-                runCatching { Thread.sleep(30L) }
-                continue
-            }
-
-            val nowNs = System.nanoTime()
-            if (nowNs - lastStatsPushNs >= 38_000_000L) {
-                lastStatsPushNs = nowNs
-                val underruns = (runCatching { activeTrack.underrunCount }.getOrDefault(0) - underrunBaseline.get()).coerceAtLeast(0)
-                val framesCount = runCatching { activeTrack.bufferSizeInFrames }.getOrDefault(actualBlockFrames).coerceAtLeast(1)
-                val estLatency = (framesCount.toFloat() / currentSampleRate.toFloat()) * 1000f
-                _stats.value = AudioEngineStats(
-                    isRunning = true,
-                    isPlaying = isPlaying,
-                    isCountingIn = isCountingIn,
-                    countInBeatRemaining = countInBeatRemaining,
-                    currentStep = currentPatternStep,
-                    barCount = barCount,
-                    sampleRate = currentSampleRate,
-                    bufferFrames = framesCount,
-                    estimatedLatencyMs = estLatency,
-                    underrunCount = underruns,
-                    cpuLoadPercent = cpuLoadEma,
-                    activeVoices = activeVoicesCount,
-                    drumsPeak = drumsPeakHold.coerceIn(0f, 1.2f),
-                    bassPeak = bassPeakHold.coerceIn(0f, 1.2f),
-                    synthPeak = synthPeakHold.coerceIn(0f, 1.2f),
-                    masterPeak = masterPeakHold.coerceIn(0f, 1.2f),
-                    isClipping = clipFlag,
-                    hasAudioFocus = hasFocus.get() == 1,
-                    currentExactStep = exactStepPosition(),
-                    patternAdvanceCount = patternAdvanceCounter.get(),
-                )
-            }
-        }
         } finally {
             running = false
-            _stats.value = _stats.value.copy(isRunning = false, isPlaying = false)
+            _stats.value = _stats.value.copy(isRunning = false, isPlaying = false, testSineEnabled = false)
             try {
                 track?.stop()
                 track?.release()
-            } catch (_: Exception) { }
+            } catch (_: Throwable) { }
         }
     }
 
     companion object {
         private const val MAX_VOICES = 32
         private const val MAX_SCHEDULED_HITS = 64
+        private const val BYTES_PER_STEREO_FLOAT_FRAME = 8
+        private const val VOICE_HEADROOM = 0.5f // -6 dB par voix
+        private const val STATS_INTERVAL_NS = 50_000_000L // ~20 Hz (suffisant pour les vumètres, fluide)
+        private const val AUTO_GROW_COOLDOWN_NS = 800_000_000L
         private val EMPTY_SAMPLES = FloatArray(1)
     }
 }

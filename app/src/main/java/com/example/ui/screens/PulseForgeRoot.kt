@@ -119,7 +119,8 @@ private val studioNavItems = listOf(
 fun PulseForgeRoot(viewModel: StudioViewModel) {
     val tokens = PulseForgeTheme.tokens
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
-    val stats by viewModel.audioStats.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.isPlayingFlow.collectAsStateWithLifecycle()
+    val audioHealth by viewModel.audioHealthSnapshot.collectAsStateWithLifecycle()
     val isMicRecording by viewModel.isMicRecording.collectAsStateWithLifecycle()
     val micPeak by viewModel.micPeakLevel.collectAsStateWithLifecycle()
     val micDurationSec by viewModel.micDurationSec.collectAsStateWithLifecycle()
@@ -256,7 +257,8 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    TransportBar(
+                    TransportBarHost(
+                        statsFlow = viewModel.audioStats,
                         projectName = ui.project.name,
                         bpm = ui.project.bpm,
                         swingPercent = ui.project.swingPercent,
@@ -266,7 +268,6 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                         countInEnabled = ui.countInEnabled,
                         canUndo = ui.canUndo,
                         canRedo = ui.canRedo,
-                        stats = stats,
                         onTogglePlay = viewModel::togglePlay,
                         onStop = viewModel::stopTransport,
                         onToggleRec = viewModel::toggleRecord,
@@ -378,7 +379,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                     pads = ui.project.pads,
                                     activeBank = ui.activeBank,
                                     selectedPadIndex = ui.selectedPadIndex,
-                                    currentStep = stats.currentStep,
+                                    currentStep = -1,
                                     hasCopiedTrack = ui.copiedTrack != null,
                                     onSelectBank = viewModel::setBank,
                                     onSelectPad = viewModel::selectPad,
@@ -396,13 +397,15 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                     onClearTrack = viewModel::clearTrack,
                                     onClearPattern = viewModel::clearPattern,
                                     onEditPad = viewModel::openPadEditor,
+                                    isPlaying = isPlaying,
+                                    exactStepProvider = viewModel::exactStepPosition,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
                             StudioDestination.BASS -> BassScreen(
                                 params = ui.project.bassParams,
                                 pattern = ui.project.bassPattern,
-                                currentStep = stats.currentStep,
+                                currentStep = -1,
                                 onSelectPreset = viewModel::selectBassPreset,
                                 onUpdateParams = { fn -> viewModel.updateBassParams(recordUndo = false, transform = fn) },
                                 onToggleStep = viewModel::toggleBassStep,
@@ -411,12 +414,14 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onNoteOff = viewModel::bassNoteOff,
                                 onFollowDrums = viewModel::bassFollowDrums,
                                 onFollowChords = viewModel::bassFollowChords,
+                                isPlaying = isPlaying,
+                                exactStepProvider = viewModel::exactStepPosition,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.SYNTH -> SynthScreen(
                                 params = ui.project.synthParams,
                                 pattern = ui.project.synthPattern,
-                                currentStep = stats.currentStep,
+                                currentStep = -1,
                                 onSelectPreset = viewModel::selectSynthPreset,
                                 onUpdateParams = { fn -> viewModel.updateSynthParams(recordUndo = false, transform = fn) },
                                 onUpdateModSlot = viewModel::updateSynthModSlot,
@@ -427,6 +432,8 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onPlayChord = { deg -> viewModel.synthPlayChord(deg, false) },
                                 onReleaseChord = { deg -> viewModel.synthReleaseChord(deg, false) },
                                 onReleaseAll = viewModel::synthReleaseAll,
+                                isPlaying = isPlaying,
+                                exactStepProvider = viewModel::exactStepPosition,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.MIXER_FX -> MixerFxScreen(
@@ -435,7 +442,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 macros = ui.project.macros,
                                 automationPoints = ui.project.automationPoints,
                                 isAutomationRecording = ui.isAutomationRecording,
-                                stats = stats,
+                                stats = viewModel.audioStats.value,
                                 onUpdateChannel = viewModel::updateMixerChannel,
                                 onUpdateFxSlot = viewModel::updateFxSlot,
                                 onChangeFxType = viewModel::changeFxType,
@@ -444,6 +451,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onSetMacroTarget = viewModel::setMacroTarget,
                                 onSetMacroValue = viewModel::setMacroValue,
                                 onClearAutomation = viewModel::clearAutomation,
+                                statsFlow = viewModel.audioStats,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.LIVE -> LiveScreen(
@@ -615,7 +623,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.DIAGNOSTIC -> DiagnosticScreen(
-                                stats = stats,
+                                stats = viewModel.audioStats.value,
                                 settings = ui.settings,
                                 masterGain = ui.project.masterGain,
                                 historyEntries = ui.historyEntries,
@@ -627,52 +635,53 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onCalibrationMsChange = viewModel::setCalibrationMs,
                                 onResetUnderruns = viewModel::resetUnderruns,
                                 onPanic = viewModel::panic,
+                                onToggleTestSine = viewModel::setTestSineEnabled,
+                                statsFlow = viewModel.audioStats,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
                             }
 
-                            // Lecteur flottant persistant et dépliable
+                            // Lecteur flottant persistant et dépliable (ne collecte stats que s'il est visible)
                             val showFab = !ui.floatingPlayerExpanded
                             val miniEndPadding = if (showFab) 80.dp else 10.dp
-                            FloatingMiniPlayer(
-                                visible = ui.floatingPlayerVisible,
-                                expanded = ui.floatingPlayerExpanded,
-                                patternName = ui.project.activePattern?.name ?: ui.project.name,
-                                bpm = ui.project.bpm,
-                                masterGain = ui.project.masterGain,
-                                isRecording = ui.isRecording,
-                                canUndo = ui.canUndo,
-                                canRedo = ui.canRedo,
-                                mixerChannels = ui.project.mixerChannels,
-                                stats = stats,
-                                onToggleExpanded = { viewModel.setFloatingPlayerExpanded(!ui.floatingPlayerExpanded) },
-                                onTogglePlay = viewModel::togglePlay,
-                                onStop = viewModel::stopTransport,
-                                onToggleRec = viewModel::toggleRecord,
-                                onUndo = viewModel::undo,
-                                onRedo = viewModel::redo,
-                                onTapTempo = viewModel::tapTempo,
-                                onNudgeBpm = viewModel::nudgeBpm,
-                                onMasterGainChange = viewModel::setMasterGain,
-                                onToggleBusMute = viewModel::toggleBusMute,
-                                onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(start = 10.dp, end = miniEndPadding, bottom = 10.dp),
-                            )
+                            if (ui.floatingPlayerVisible) {
+                                FloatingMiniPlayerHost(
+                                    statsFlow = viewModel.audioStats,
+                                    visible = true,
+                                    expanded = ui.floatingPlayerExpanded,
+                                    patternName = ui.project.activePattern?.name ?: ui.project.name,
+                                    bpm = ui.project.bpm,
+                                    masterGain = ui.project.masterGain,
+                                    isRecording = ui.isRecording,
+                                    canUndo = ui.canUndo,
+                                    canRedo = ui.canRedo,
+                                    mixerChannels = ui.project.mixerChannels,
+                                    onToggleExpanded = { viewModel.setFloatingPlayerExpanded(!ui.floatingPlayerExpanded) },
+                                    onTogglePlay = viewModel::togglePlay,
+                                    onStop = viewModel::stopTransport,
+                                    onToggleRec = viewModel::toggleRecord,
+                                    onUndo = viewModel::undo,
+                                    onRedo = viewModel::redo,
+                                    onTapTempo = viewModel::tapTempo,
+                                    onNudgeBpm = viewModel::nudgeBpm,
+                                    onMasterGainChange = viewModel::setMasterGain,
+                                    onToggleBusMute = viewModel::toggleBusMute,
+                                    onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(start = 10.dp, end = miniEndPadding, bottom = 10.dp),
+                                )
+                            }
 
-                            // Bouton flottant intelligent déplaçable (actions IA, santé audio & QoL studio)
+                            // Bouton flottant intelligent déplaçable (dérivé d'un snapshot grossier, pas 20 Hz)
                             if (showFab) {
                                 val hasMutedBuses = ui.project.mixerChannels.any { it.muted }
                                 val smartRec = remember(
                                     ui.destination,
-                                    stats.isPlaying,
+                                    audioHealth,
                                     ui.isRecording,
                                     ui.isAiBusy,
-                                    stats.isClipping,
-                                    stats.underrunCount,
-                                    stats.cpuLoadPercent,
                                     hasMutedBuses,
                                     ui.activePerformanceFxId,
                                     ui.pendingAiPlan,
@@ -680,12 +689,12 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 ) {
                                     SmartFloatingAdvisor.advise(
                                         destination = ui.destination,
-                                        isPlaying = stats.isPlaying,
+                                        isPlaying = audioHealth.isPlaying,
                                         isRecording = ui.isRecording,
                                         isAiBusy = ui.isAiBusy,
-                                        isClipping = stats.isClipping,
-                                        underrunCount = stats.underrunCount,
-                                        cpuLoadPercent = stats.cpuLoadPercent.toInt(),
+                                        isClipping = audioHealth.isClipping,
+                                        underrunCount = audioHealth.underrunCount,
+                                        cpuLoadPercent = if (audioHealth.highCpu) 75 else 25,
                                         hasMutedBuses = hasMutedBuses,
                                         hasActivePerfFx = ui.activePerformanceFxId != null,
                                         hasPendingAiPlan = ui.pendingAiPlan != null && ui.pendingAiPlan?.errorMessage == null,
@@ -830,4 +839,136 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
             onOfflineRescue = { viewModel.generateOfflineRescuePlan() },
         )
     }
+}
+
+@Composable
+private fun TransportBarHost(
+    statsFlow: kotlinx.coroutines.flow.StateFlow<com.example.audio.AudioEngineStats>,
+    projectName: String,
+    bpm: Int,
+    swingPercent: Int,
+    songMode: Boolean,
+    isRecording: Boolean,
+    metronomeEnabled: Boolean,
+    countInEnabled: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onTogglePlay: () -> Unit,
+    onStop: () -> Unit,
+    onToggleRec: () -> Unit,
+    onBpmChange: (Int) -> Unit,
+    onTapTempo: () -> Unit,
+    onSwingChange: (Int) -> Unit,
+    onToggleMetronome: () -> Unit,
+    onToggleCountIn: () -> Unit,
+    onToggleSongMode: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onClearClip: () -> Unit,
+    onOpenGuide: () -> Unit,
+    floatingPlayerVisible: Boolean,
+    onOpenAiQuickSheet: () -> Unit,
+    onToggleFloatingPlayer: () -> Unit,
+    onVariation: () -> Unit,
+    onHumanize: () -> Unit,
+    onRandomStyle: () -> Unit,
+    onDuplicatePattern: () -> Unit,
+    onCaptureScene: () -> Unit,
+    onUnmuteAll: () -> Unit,
+    onPanic: () -> Unit,
+    onOpenExport: () -> Unit,
+    onOpenDiagnostic: () -> Unit,
+    onStabilizeAudio: () -> Unit,
+) {
+    val stats by statsFlow.collectAsStateWithLifecycle()
+    TransportBar(
+        projectName = projectName,
+        bpm = bpm,
+        swingPercent = swingPercent,
+        songMode = songMode,
+        isRecording = isRecording,
+        metronomeEnabled = metronomeEnabled,
+        countInEnabled = countInEnabled,
+        canUndo = canUndo,
+        canRedo = canRedo,
+        stats = stats,
+        onTogglePlay = onTogglePlay,
+        onStop = onStop,
+        onToggleRec = onToggleRec,
+        onBpmChange = onBpmChange,
+        onTapTempo = onTapTempo,
+        onSwingChange = onSwingChange,
+        onToggleMetronome = onToggleMetronome,
+        onToggleCountIn = onToggleCountIn,
+        onToggleSongMode = onToggleSongMode,
+        onUndo = onUndo,
+        onRedo = onRedo,
+        onClearClip = onClearClip,
+        onOpenGuide = onOpenGuide,
+        floatingPlayerVisible = floatingPlayerVisible,
+        onOpenAiQuickSheet = onOpenAiQuickSheet,
+        onToggleFloatingPlayer = onToggleFloatingPlayer,
+        onVariation = onVariation,
+        onHumanize = onHumanize,
+        onRandomStyle = onRandomStyle,
+        onDuplicatePattern = onDuplicatePattern,
+        onCaptureScene = onCaptureScene,
+        onUnmuteAll = onUnmuteAll,
+        onPanic = onPanic,
+        onOpenExport = onOpenExport,
+        onOpenDiagnostic = onOpenDiagnostic,
+        onStabilizeAudio = onStabilizeAudio,
+    )
+}
+
+@Composable
+private fun FloatingMiniPlayerHost(
+    statsFlow: kotlinx.coroutines.flow.StateFlow<com.example.audio.AudioEngineStats>,
+    visible: Boolean,
+    expanded: Boolean,
+    patternName: String,
+    bpm: Int,
+    masterGain: Float,
+    isRecording: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    mixerChannels: List<com.example.fx.MixerChannel>,
+    onToggleExpanded: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onStop: () -> Unit,
+    onToggleRec: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onTapTempo: () -> Unit,
+    onNudgeBpm: (Int) -> Unit,
+    onMasterGainChange: (Float) -> Unit,
+    onToggleBusMute: (com.example.fx.MixerBus) -> Unit,
+    onOpenAiQuickSheet: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val stats by statsFlow.collectAsStateWithLifecycle()
+    FloatingMiniPlayer(
+        visible = visible,
+        expanded = expanded,
+        patternName = patternName,
+        bpm = bpm,
+        masterGain = masterGain,
+        isRecording = isRecording,
+        canUndo = canUndo,
+        canRedo = canRedo,
+        mixerChannels = mixerChannels,
+        stats = stats,
+        onToggleExpanded = onToggleExpanded,
+        onTogglePlay = onTogglePlay,
+        onStop = onStop,
+        onToggleRec = onToggleRec,
+        onUndo = onUndo,
+        onRedo = onRedo,
+        onTapTempo = onTapTempo,
+        onNudgeBpm = onNudgeBpm,
+        onMasterGainChange = onMasterGainChange,
+        onToggleBusMute = onToggleBusMute,
+        onOpenAiQuickSheet = onOpenAiQuickSheet,
+        modifier = modifier,
+    )
 }

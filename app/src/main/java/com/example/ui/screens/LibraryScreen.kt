@@ -160,6 +160,13 @@ fun LibraryScreen(
         }
     }
 
+    val categoryCounts = remember(samples) {
+        val map = mutableMapOf<SampleCategory, Int>()
+        map[SampleCategory.ALL] = samples.size
+        samples.forEach { s -> map[s.category] = (map[s.category] ?: 0) + 1 }
+        map
+    }
+
     val filtered = remember(samples, query, selectedCategory, favoritesOnly) {
         val q = query.trim().lowercase(Locale.ROOT)
         samples.filter { item ->
@@ -296,10 +303,11 @@ fun LibraryScreen(
                 ),
             )
             SampleCategory.entries.forEach { cat ->
+                val count = categoryCounts[cat] ?: 0
                 FilterChip(
                     selected = selectedCategory == cat,
                     onClick = { selectedCategory = cat },
-                    label = { Text(cat.label) },
+                    label = { Text(if (count > 0 || cat == SampleCategory.ALL) "${cat.label} ($count)" else cat.label) },
                 )
             }
         }
@@ -497,6 +505,10 @@ private fun SampleCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onPreview),
             ) {
                 IconButton(onClick = onPreview) {
                     Icon(
@@ -575,9 +587,11 @@ private fun SampleCard(
                         containerColor = tokens.accentPrimary.copy(alpha = 0.2f),
                         contentColor = tokens.accentPrimary,
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .testTag("sample_add_rack_${item.id.take(8)}"),
                 ) {
-                    Text("→ Pad", maxLines = 1)
+                    Text("Ajouter au Rack", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onEdit,

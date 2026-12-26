@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.AudioEngineStats
 import com.example.core.params.ParameterRegistry
 import com.example.fx.AutomationPoint
@@ -60,6 +61,7 @@ import com.example.fx.MixerBus
 import com.example.fx.MixerChannel
 import com.example.ui.components.StudioKnob
 import com.example.ui.theme.PulseForgeTheme
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 @Composable
@@ -78,6 +80,7 @@ fun MixerFxScreen(
     onSetMacroTarget: (index: Int, paramId: String, label: String) -> Unit,
     onSetMacroValue: (index: Int, normValue: Float) -> Unit,
     onClearAutomation: () -> Unit,
+    statsFlow: StateFlow<AudioEngineStats>? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -111,17 +114,23 @@ fun MixerFxScreen(
 
         when (subTab) {
             0 -> {
-                // Console Mixeur 4 bus avec vumètres temps réel
+                // Console Mixeur 4 bus : les vumètres ne sont collectés que lorsque cet onglet est visible
+                val liveStats = if (statsFlow != null) {
+                    val collected by statsFlow.collectAsStateWithLifecycle()
+                    collected
+                } else {
+                    stats
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     channels.forEach { ch ->
                         val meter = when (ch.bus) {
-                            MixerBus.DRUMS -> stats.drumsPeak
-                            MixerBus.BASS -> stats.bassPeak
-                            MixerBus.SYNTH -> stats.synthPeak
-                            MixerBus.MASTER -> stats.masterPeak
+                            MixerBus.DRUMS -> liveStats.drumsPeak
+                            MixerBus.BASS -> liveStats.bassPeak
+                            MixerBus.SYNTH -> liveStats.synthPeak
+                            MixerBus.MASTER -> liveStats.masterPeak
                         }
                         val busColor = when (ch.bus) {
                             MixerBus.DRUMS -> tokens.accentPrimary

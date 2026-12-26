@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,19 +27,32 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.isActive
 import com.example.instruments.ArpMode
 import com.example.instruments.FilterMode
 import com.example.instruments.ModDest
@@ -69,6 +84,8 @@ fun SynthScreen(
     onPlayChord: (degree: Int) -> Unit,
     onReleaseChord: (degree: Int) -> Unit,
     onReleaseAll: () -> Unit,
+    isPlaying: Boolean = false,
+    exactStepProvider: (() -> Double)? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -368,42 +385,22 @@ fun SynthScreen(
             }
         }
 
-        // Progression d'accords (16 pas)
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth()) {
-            for (s in 0 until 16) {
+        // Progression d'accords (16 pas) dessinée sur un seul Canvas
+        SynthChordStripCanvas(
+            pattern = pattern,
+            romanDegrees = romanDegrees,
+            currentStep = currentStep,
+            isPlaying = isPlaying,
+            exactStepProvider = exactStepProvider,
+            accent = accent,
+            onTapStep = { s ->
                 val st = pattern.stepAt(s)
-                val isCur = currentStep % pattern.safeLength == s
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(
-                            when {
-                                st.active -> accent.copy(alpha = 0.78f)
-                                s % 4 == 0 -> tokens.surfaceHighest
-                                else -> tokens.surfaceElevated
-                            },
-                        )
-                        .border(
-                            width = if (isCur) 2.dp else 1.dp,
-                            color = if (isCur) tokens.textPrimary else if (st.active) accent else tokens.border,
-                            shape = RoundedCornerShape(5.dp),
-                        )
-                        .clickable {
-                            if (st.active) onToggleStep(s) else onSetStepDegree(s, (s / 4) % 7)
-                        },
-                ) {
-                    Text(
-                        text = if (st.active) romanDegrees[Math.floorMod(st.chordDegree, 7)] else "",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.background,
-                    )
-                }
-            }
-        }
+                if (st.active) onToggleStep(s) else onSetStepDegree(s, (s / 4) % 7)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp),
+        )
 
         // Modes de jeu : Accords / Gamme / Clavier
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -500,5 +497,93 @@ fun SynthScreen(
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun SynthChordStripCanvas(
+    pattern: SynthPattern,
+    romanDegrees: List<String>,
+    currentStep: Int,
+    isPlaying: Boolean,
+    exactStepProvider: (() -> Double)?,
+    accent: Color,
+    onTapStep: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = PulseForgeTheme.tokens
+    val textMeasurer = rememberTextMeasurer()
+    val frameTick = remember { mutableLongStateOf(0L) }
+    val currentOnTap by rememberUpdatedState(onTapStep)
+
+    LaunchedEffect(isPlaying, exactStepProvider) {
+        if (!isPlaying || exactStepProvider == null) return@LaunchedEffect
+        while (isActive) {
+            withFrameNanos { ns -> frameTick.longValue = ns }
+        }
+    }
+
+    val labelStyle = remember(tokens.background) {
+        TextStyle(color = tokens.background, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+
+    Canvas(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val col = ((offset.x / size.width.coerceAtLeast(1)) * 16).toInt().coerceIn(0, 15)
+                    currentOnTap(col)
+                }
+            }
+            .testTag("synth_chord_strip_canvas"),
+    ) {
+        val _tick = frameTick.longValue
+        val cols = 16
+        val gap = 2.dp.toPx()
+        val cellW = (size.width - gap * (cols - 1)) / cols
+        val radius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+        val safeLen = pattern.safeLength.coerceAtLeast(1)
+        val liveStep = if (isPlaying && exactStepProvider != null) {
+            (((exactStepProvider() % safeLen) + safeLen) % safeLen).toInt()
+        } else if (currentStep >= 0) {
+            currentStep % safeLen
+        } else {
+            -1
+        }
+
+        for (s in 0 until cols) {
+            val x = s * (cellW + gap)
+            val st = pattern.stepAt(s)
+            val isCur = liveStep == s
+            val bg = when {
+                st.active -> accent.copy(alpha = 0.82f)
+                s % 4 == 0 -> tokens.surfaceHighest
+                else -> tokens.surfaceElevated
+            }
+            drawRoundRect(
+                color = bg,
+                topLeft = Offset(x, 0f),
+                size = Size(cellW, size.height),
+                cornerRadius = radius,
+            )
+            drawRoundRect(
+                color = if (isCur) tokens.textPrimary else if (st.active) accent else tokens.border,
+                topLeft = Offset(x, 0f),
+                size = Size(cellW, size.height),
+                cornerRadius = radius,
+                style = Stroke(width = if (isCur) 2.dp.toPx() else 1.dp.toPx()),
+            )
+            if (st.active) {
+                val lbl = romanDegrees[Math.floorMod(st.chordDegree, romanDegrees.size)]
+                val layout = textMeasurer.measure(lbl, style = labelStyle)
+                drawText(
+                    textLayoutResult = layout,
+                    topLeft = Offset(
+                        x + (cellW - layout.size.width) * 0.5f,
+                        (size.height - layout.size.height) * 0.5f,
+                    ),
+                )
+            }
+        }
     }
 }
