@@ -77,7 +77,7 @@ class BusFxChainProcessor(
 
     private val states = Array(maxSlots) { SlotState(sampleRate) }
     private val invSr = 1f / sampleRate.coerceAtLeast(8000)
-    private val piOverSr = (PI / sampleRate.coerceAtLeast(8000)).toFloat()
+    private val piOverTwoSr = (PI / (2.0 * sampleRate.coerceAtLeast(8000))).toFloat()
     private val compAttCoeff = FastDsp.smoothingCoeff(12f, sampleRate)
     private val compRelCoeff = FastDsp.smoothingCoeff(140f, sampleRate)
     private val eqLowAlpha = (2.0 * PI * 240.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.005f, 0.45f)
@@ -291,7 +291,7 @@ class BusFxChainProcessor(
                     if (p1 < 0.48f) {
                         val norm = (p1 / 0.48f).coerceIn(0.02f, 1f)
                         val cutoff = 90f + norm * norm * 12000f
-                        val fNorm = cutoff * piOverSr
+                        val fNorm = cutoff * piOverTwoSr
                         val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
                         for (step in 0 until 2) {
                             st.bpL = (st.bpL + f * (l - st.lpL - q * st.bpL)).coerceIn(-3f, 3f)
@@ -304,7 +304,7 @@ class BusFxChainProcessor(
                     } else if (p1 > 0.52f) {
                         val norm = ((p1 - 0.52f) / 0.48f).coerceIn(0.02f, 1f)
                         val cutoff = 80f + norm * norm * 6500f
-                        val fNorm = cutoff * piOverSr
+                        val fNorm = cutoff * piOverTwoSr
                         val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
                         var hpOutL = 0f
                         var hpOutR = 0f

@@ -193,6 +193,25 @@ object AiQuickActionsCatalog {
 
     fun findById(id: String): AiQuickAction? = defaultActions.firstOrNull { it.id == id }
 
+    /** Retourne la catégorie IA la plus pertinente pour un écran donné du studio. */
+    fun recommendedCategoryFor(destinationId: String): AiActionCategory = when (destinationId) {
+        "pads", "sequencer", "create" -> AiActionCategory.RHYTHM
+        "bass" -> AiActionCategory.BASS
+        "synth" -> AiActionCategory.MELODY
+        "mixer_fx", "export_midi", "diagnostic" -> AiActionCategory.MIX_FX
+        "live", "patterns" -> AiActionCategory.LIVE
+        else -> AiActionCategory.ALL
+    }
+
+    /** Retourne les actions IA rapides prioritaires adaptées à l'écran actif. */
+    fun contextualActionsFor(destinationId: String, limit: Int = 4): List<AiQuickAction> {
+        val cat = recommendedCategoryFor(destinationId)
+        val primary = if (cat == AiActionCategory.ALL) defaultActions else filterByCategory(cat)
+        if (primary.size >= limit) return primary.take(limit)
+        val extras = defaultActions.filter { it !in primary }
+        return (primary + extras).take(limit)
+    }
+
     /**
      * Enrichit un prompt court avec le contexte live courant (écran actif, tempo, gamme, kit)
      * pour aider Gemini et les micro-LLM à rester cohérents avec la session.

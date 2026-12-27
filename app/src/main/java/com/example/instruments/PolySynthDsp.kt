@@ -49,7 +49,7 @@ class PolySynthDsp(private val sampleRate: Int) {
 
     private val invSr = 1f / sampleRate.coerceAtLeast(8000)
     private val maxCutoffHz = sampleRate * 0.43f
-    private val piOverSr = (PI / sampleRate.coerceAtLeast(8000)).toFloat()
+    private val piOverTwoSr = (PI / (2.0 * sampleRate.coerceAtLeast(8000))).toFloat()
     private val minEnvSamples = FastDsp.minEnvelopeSamples(sampleRate, 3f)
     private val stealFadeStep = 1f / FastDsp.minEnvelopeSamples(sampleRate, 4f)
     private val paramSmoothCoeff = FastDsp.smoothingCoeff(12f, sampleRate)
@@ -469,12 +469,12 @@ class PolySynthDsp(private val sampleRate: Int) {
             val sub = if (subLevel > 0.005f) FastDsp.fastSin01(v.subPhase) * subLevel else 0f
             val nz = if (noiseLevel > 0.005f) nextNoise() * noiseLevel else 0f
 
-            var raw = (o1 * (1f - oscMix) + o2 * oscMix) * 0.58f + sub * 0.30f + nz
+            var raw = (o1 * (1f - oscMix) + o2 * oscMix) * 0.78f + sub * 0.34f + nz
             if (!raw.isFinite()) raw = 0f
 
             // Filtre SVF LP / HP / BP suréchantillonné 2x + garde NaN/Inf
             val modCutoff = (smoothCutoffHz * (1f + cutMod)).coerceIn(80f, maxCutoffHz)
-            val fNorm = modCutoff * piOverSr
+            val fNorm = modCutoff * piOverTwoSr
             val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
             var hpOut = 0f
             for (step in 0 until 2) {
@@ -493,8 +493,8 @@ class PolySynthDsp(private val sampleRate: Int) {
                 FilterMode.BP -> v.bp
             }
 
-            // Marge de >= 6 dB par voix (0.35f) + fondu de vol de voix
-            sum += filtered * v.env1 * v.velocity * v.stealGain * ampMod.coerceIn(0.2f, 1.5f) * 0.35f
+            // Marge >= 6 dB par voix (0.45f) + fondu de vol de voix
+            sum += filtered * v.env1 * v.velocity * v.stealGain * ampMod.coerceIn(0.2f, 1.5f) * 0.45f
         }
 
         return FastDsp.fastTanh(sum * smoothVolume)

@@ -195,10 +195,15 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                         .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(
-                                            if (selected) tokens.accentPrimary.copy(alpha = 0.16f) else tokens.surface,
+                                            if (selected) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.surface,
+                                        )
+                                        .border(
+                                            width = if (selected) 1.dp else 0.dp,
+                                            color = if (selected) tokens.accentPrimary.copy(alpha = 0.55f) else tokens.surface,
+                                            shape = RoundedCornerShape(10.dp),
                                         )
                                         .clickable { viewModel.navigate(item.dest) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
                                         .testTag(item.testTag),
                                 ) {
                                     Icon(
@@ -344,7 +349,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(bottom = if (ui.floatingPlayerVisible) 74.dp else 0.dp),
+                                    .padding(bottom = if (ui.floatingPlayerVisible) 68.dp else 0.dp),
                             ) {
                             when (ui.destination) {
                             StudioDestination.PADS -> PadsScreen(
@@ -701,6 +706,15 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                         controlMode = ui.aiControlMode,
                                     )
                                 }
+                                val activeNavItem = studioNavItems.firstOrNull { it.dest == ui.destination }
+                                val activeDestLabel = activeNavItem?.let { stringResource(it.labelRes) } ?: "Pads"
+                                val activeDestId = ui.destination.name.lowercase()
+                                val audioStatusLabel = when {
+                                    audioHealth.isClipping -> "Saturation détectée"
+                                    audioHealth.underrunCount > 0 -> "${audioHealth.underrunCount} xruns"
+                                    audioHealth.highCpu -> "Charge DSP élevée"
+                                    else -> "Audio stable"
+                                }
                                 StudioSpeedDialOverlay(
                                     open = ui.speedDialOpen,
                                     onToggleOpen = { viewModel.setSpeedDialOpen(!ui.speedDialOpen) },
@@ -715,6 +729,14 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                     smartRecommendation = smartRec,
                                     isAiBusy = ui.isAiBusy,
                                     isRecording = ui.isRecording,
+                                    isPlaying = isPlaying,
+                                    canUndo = ui.canUndo,
+                                    canRedo = ui.canRedo,
+                                    controlMode = ui.aiControlMode,
+                                    activeDestinationId = activeDestId,
+                                    activeDestinationLabel = activeDestLabel,
+                                    floatingPlayerVisible = ui.floatingPlayerVisible,
+                                    audioStatusText = audioStatusLabel,
                                     onExecuteSmartAction = { rec ->
                                         when (rec.actionType) {
                                             SmartActionType.STABILIZE_AUDIO -> viewModel.stabilizeAudioHealth()
@@ -743,6 +765,37 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                     },
                                     onAutoMix = { viewModel.applyInstantLiveMacro(InstantLiveMacro.BALANCE) },
                                     onStabilizeAudio = viewModel::stabilizeAudioHealth,
+                                    onSelectControlMode = viewModel::setAiControlMode,
+                                    onSendQuickPrompt = { prompt ->
+                                        viewModel.sendAiPrompt(
+                                            prompt = prompt,
+                                            autoApplyWhenReady = ui.aiAutoApplyQuickActions,
+                                            enrichWithContext = true,
+                                        )
+                                        viewModel.setShowAiQuickSheet(true)
+                                    },
+                                    onTriggerQuickAiAction = { qa ->
+                                        viewModel.triggerQuickAiAction(qa)
+                                        viewModel.setShowAiQuickSheet(true)
+                                    },
+                                    onRequestAiIdeas = {
+                                        viewModel.requestAiPropositions()
+                                        viewModel.setShowAiQuickSheet(true)
+                                    },
+                                    onOfflineRescue = {
+                                        viewModel.generateOfflineRescuePlan()
+                                        viewModel.setShowAiQuickSheet(true)
+                                    },
+                                    onTogglePlay = viewModel::togglePlay,
+                                    onStop = viewModel::stopTransport,
+                                    onToggleRec = viewModel::toggleRecord,
+                                    onUndo = viewModel::undo,
+                                    onRedo = viewModel::redo,
+                                    onRandomStyle = viewModel::applyRandomStyle,
+                                    onPanic = viewModel::panic,
+                                    onToggleFloatingPlayer = { viewModel.setFloatingPlayerVisible(!ui.floatingPlayerVisible) },
+                                    onOpenDiagnostic = { viewModel.navigate(StudioDestination.DIAGNOSTIC) },
+                                    onOpenLibrary = { viewModel.navigate(StudioDestination.LIBRARY) },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -810,6 +863,8 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
     }
 
     if (ui.showAiQuickSheet) {
+        val destLabel = studioNavItems.firstOrNull { it.dest == ui.destination }?.let { stringResource(it.labelRes) }
+        val recCategory = AiQuickActionsCatalog.recommendedCategoryFor(ui.destination.name.lowercase())
         AiQuickSheet(
             config = viewModel.currentAiConfig(),
             controlMode = ui.aiControlMode,
@@ -837,6 +892,8 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
             onOpenFullAiStudio = { viewModel.navigate(StudioDestination.AI) },
             onDismiss = { viewModel.setShowAiQuickSheet(false) },
             onOfflineRescue = { viewModel.generateOfflineRescuePlan() },
+            activeDestinationLabel = destLabel,
+            initialCategory = recCategory,
         )
     }
 }

@@ -68,13 +68,14 @@ class AudioTrackEngine(
 
     private val minEnvSamples = FastDsp.minEnvelopeSamples(currentSampleRate, 3f)
     private val invSr = 1f / currentSampleRate.coerceAtLeast(8000)
-    private val piOverSr = (PI / currentSampleRate.coerceAtLeast(8000)).toFloat()
+    private val piOverTwoSr = (PI / (2.0 * currentSampleRate.coerceAtLeast(8000))).toFloat()
     private val maxPadCutoffHz = currentSampleRate * 0.44f
     private val paramSmoothCoeff = FastDsp.smoothingCoeff(12f, currentSampleRate)
     private val stealfadeStep = 1f / FastDsp.minEnvelopeSamples(currentSampleRate, 3.5f)
     private val testSineInc = 440f * invSr
     private val testSineFadeStep = 1f / FastDsp.minEnvelopeSamples(currentSampleRate, 10f)
     private val scDecay = FastDsp.decayMultiplierMs(190f, currentSampleRate)
+    private val lastFocusRequestNs = AtomicLong(0L)
 
     private val _stats = MutableStateFlow(
         AudioEngineStats(
@@ -384,7 +385,7 @@ class AudioTrackEngine(
 
     override fun triggerPad(padIndex: Int, velocity: Float, pitchCentsOffset: Float) {
         if (padIndex !in 0 until TOTAL_PADS) return
-        if (hasFocus.get() == 0) requestAudioFocus()
+        requestAudioFocusIfNeeded()
         commandQueue.enqueue(
             LockFreeCommandQueue.Type.TRIGGER_PAD,
             intArg = padIndex,
@@ -394,7 +395,7 @@ class AudioTrackEngine(
     }
 
     override fun bassNoteOn(midiNote: Int, centsOffset: Float, velocity: Float, accent: Boolean, slide: Boolean) {
-        if (hasFocus.get() == 0) requestAudioFocus()
+        requestAudioFocusIfNeeded()
         val packedFlags = (if (accent) 1 else 0) or (if (slide) 2 else 0)
         commandQueue.enqueue(
             LockFreeCommandQueue.Type.BASS_NOTE_ON,
@@ -409,7 +410,7 @@ class AudioTrackEngine(
     }
 
     override fun synthNoteOn(midiNote: Int, centsOffset: Float, velocity: Float) {
-        if (hasFocus.get() == 0) requestAudioFocus()
+        requestAudioFocusIfNeeded()
         commandQueue.enqueue(
             LockFreeCommandQueue.Type.SYNTH_NOTE_ON,
             intArg = midiNote.coerceIn(24, 108),
@@ -521,7 +522,7 @@ class AudioTrackEngine(
 
     override fun previewSample(pcm: FloatArray) {
         if (pcm.isEmpty()) return
-        if (hasFocus.get() == 0) requestAudioFocus()
+        requestAudioFocusIfNeeded()
         previewSampleRef.set(pcm)
         commandQueue.enqueue(LockFreeCommandQueue.Type.PREVIEW_SAMPLE)
     }
@@ -566,8 +567,19 @@ class AudioTrackEngine(
         return (mult * base).coerceIn(128, 2048)
     }
 
+    private fun requestAudioFocusIfNeeded() {
+        if (hasFocus.get() == 1) return
+        val nowNs = System.nanoTime()
+        val prevNs = lastFocusRequestNs.get()
+        if (nowNs - prevNs < FOCUS_RETRY_COOLDOWN_NS) return
+        if (lastFocusRequestNs.compareAndSet(prevNs, nowNs)) {
+            requestAudioFocus()
+        }
+    }
+
     private fun requestAudioFocus() {
         try {
+            lastFocusRequestNs.set(System.nanoTime())
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -793,7 +805,8 @@ class AudioTrackEngine(
 
             val cutoff = pads.filterCutoffHz[padIndex].coerceIn(80f, 18000f)
             val fc = cutoff.coerceAtMost(maxPadCutoffHz)
-            val fNorm = fc * piOverSr
+            // Coefficient SVF pour boucle suréchantillonnée 2x : sin(pi * fc / (2 * sr))
+            val fNorm = fc * piOverTwoSr
             val fAlpha = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
 
             val attSamples = pads.attackSamples[padIndex].coerceAtLeast(minEnvSamples)
@@ -1235,7 +1248,7 @@ class AudioTrackEngine(
                         LockFreeCommandQueue.Type.CLEAR_CLIP -> clipFlag = false
                         LockFreeCommandQueue.Type.RESET_UNDERRUNS -> {
                             try {
-                                underrunBaseline.set(track?.underrunCount ?: 0)
+                                underrunBaseline.set(track.underrunCount)
                             } catch (_: Throwable) { }
                             lastObservedUnderruns = 0
                         }
@@ -1358,7 +1371,7 @@ class AudioTrackEngine(
                             val cut = padsSnapshot.filterCutoffHz[v.padIndex]
                             if (cut < 17500f) {
                                 v.filterBypass = false
-                                val fNorm = cut.coerceIn(80f, maxPadCutoffHz) * piOverSr
+                                val fNorm = cut.coerceIn(80f, maxPadCutoffHz) * piOverTwoSr
                                 v.targetFilterAlpha = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
                                 v.filterAlpha += (v.targetFilterAlpha - v.filterAlpha) * paramSmoothCoeff
                             } else {
@@ -1369,8 +1382,8 @@ class AudioTrackEngine(
                         val buf = v.sample
                         val lastIdx = buf.size - 1
                         val idx0 = v.pos.toInt().coerceIn(0, lastIdx)
-                        val idx1 = if (v.reverse) (idx0 - 1).coerceAtLeast(0) else (idx0 + 1).coerceAtMost(lastIdx)
-                        val frac = abs(v.pos - idx0).toFloat()
+                        val idx1 = (idx0 + 1).coerceAtMost(lastIdx)
+                        val frac = (v.pos - idx0).toFloat().coerceIn(0f, 1f)
                         var s = buf[idx0] + (buf[idx1] - buf[idx0]) * frac
                         if (!s.isFinite()) s = 0f
 
@@ -1482,12 +1495,8 @@ class AudioTrackEngine(
                     val bassMono = bassDsp.processSample()
                     val bOutL: Float
                     val bOutR: Float
-                    if (bassFxActive && (bassMono != 0f || bassDsp.isActive)) {
+                    if (bassFxActive) {
                         bassFx.processStereo(bassMono, bassMono, fxBassSlots, bpm, sidechainEnv)
-                        bOutL = bassFx.outL * smoothBGL
-                        bOutR = bassFx.outR * smoothBGR
-                    } else if (bassFxActive) {
-                        bassFx.processStereo(0f, 0f, fxBassSlots, bpm, sidechainEnv)
                         bOutL = bassFx.outL * smoothBGL
                         bOutR = bassFx.outR * smoothBGR
                     } else {
@@ -1608,9 +1617,9 @@ class AudioTrackEngine(
                         }
                     }
 
-                    // ---- Bus Master ----
-                    var sumL = (dOutL + bOutL + sOutL) * 0.85f + auxDL * 0.34f + revL * 0.14f
-                    var sumR = (dOutR + bOutR + sOutR) * 0.85f + auxDR * 0.34f + revR * 0.14f
+                    // ---- Bus Master (équilibré, protégé par le limiteur doux ±0.995) ----
+                    var sumL = (dOutL + bOutL + sOutL) + auxDL * 0.36f + revL * 0.16f
+                    var sumR = (dOutR + bOutR + sOutR) + auxDR * 0.36f + revR * 0.16f
 
                     // Test sinus 440 Hz (-12 dB) avec rampe douce 10 ms
                     if (testSineEnabled) {
@@ -1680,15 +1689,12 @@ class AudioTrackEngine(
                 masterPeakHold = maxOf(blockMasterPeak, masterPeakHold * 0.88f)
 
                 val activeTrack = track
-                if (activeTrack == null) {
-                    restartRequested = true
-                    continue
-                }
 
-                // Écriture bloquante complète avec vérification du retour (gère les écritures partielles)
+                // Écriture bloquante complète avec vérification du retour (gère les écritures partielles sans jeter d'échantillons)
                 var offset = 0
                 val totalFloats = outBuffer.size
                 var writeFailed = false
+                var zeroRetries = 0
                 while (offset < totalFloats && running) {
                     val written = try {
                         activeTrack.write(outBuffer, offset, totalFloats - offset, AudioTrack.WRITE_BLOCKING)
@@ -1700,10 +1706,15 @@ class AudioTrackEngine(
                         break
                     }
                     if (written == 0) {
-                        // Tampon non prêt : courte pause défensive pour éviter une boucle chaude
-                        try { Thread.sleep(2L) } catch (_: InterruptedException) { }
-                        break
+                        zeroRetries++
+                        if (zeroRetries > MAX_ZERO_WRITE_RETRIES) {
+                            writeFailed = true
+                            break
+                        }
+                        try { Thread.sleep(1L) } catch (_: InterruptedException) { }
+                        continue
                     }
+                    zeroRetries = 0
                     offset += written
                 }
                 if (writeFailed) {
@@ -1788,6 +1799,8 @@ class AudioTrackEngine(
         private const val VOICE_HEADROOM = 0.5f // -6 dB par voix
         private const val STATS_INTERVAL_NS = 50_000_000L // ~20 Hz (suffisant pour les vumètres, fluide)
         private const val AUTO_GROW_COOLDOWN_NS = 800_000_000L
+        private const val FOCUS_RETRY_COOLDOWN_NS = 2_000_000_000L
+        private const val MAX_ZERO_WRITE_RETRIES = 25
         private val EMPTY_SAMPLES = FloatArray(1)
     }
 }

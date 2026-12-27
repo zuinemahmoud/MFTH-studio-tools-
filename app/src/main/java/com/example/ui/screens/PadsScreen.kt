@@ -241,8 +241,8 @@ fun PadsScreen(
                                     val visualIndex = (3 - row) * 4 + col
                                     val padIndex = bankOffset + visualIndex
                                     val localY = ((change.position.y - row * cellH) / cellH).coerceIn(0f, 1f)
-                                    // Haut du pad = vélocité forte (1.0), bas = douce (0.25)
-                                    val velocity = (1f - localY * 0.75f).coerceIn(0.25f, 1f)
+                                    // Haut du pad = vélocité forte (1.0), bas = modérée (0.55) pour un jeu confortable
+                                    val velocity = (1f - localY * 0.45f).coerceIn(0.55f, 1f)
                                     activePointers[change.id.value] = padIndex
                                     pointerDownTime[change.id.value] = System.currentTimeMillis()
                                     padFlash[padIndex] = true

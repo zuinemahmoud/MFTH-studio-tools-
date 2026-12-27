@@ -19,8 +19,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -30,7 +32,6 @@ import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.Healing
-import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -135,7 +135,7 @@ fun TransportBar(
             .fillMaxWidth()
             .border(width = 1.dp, color = tokens.border),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
             // Ligne principale : marque / transport / vumètre / aide
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -354,7 +354,7 @@ fun TransportBar(
                         )
                         DropdownMenuItem(
                             text = { Text("Tout démuter") },
-                            leadingIcon = { Icon(Icons.Filled.VolumeUp, contentDescription = null, tint = tokens.accentSuccess) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = tokens.accentSuccess) },
                             onClick = { showStudioMenu = false; onUnmuteAll() },
                         )
                         DropdownMenuItem(
@@ -391,14 +391,14 @@ fun TransportBar(
                         )
                         DropdownMenuItem(
                             text = { Text("Guide rapide") },
-                            leadingIcon = { Icon(Icons.Filled.HelpOutline, contentDescription = null, tint = tokens.accentPrimary) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, tint = tokens.accentPrimary) },
                             onClick = { showStudioMenu = false; onOpenGuide() },
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             // Ligne secondaire : BPM / TAP / Swing / Métronome / Décompte / Song
             Row(

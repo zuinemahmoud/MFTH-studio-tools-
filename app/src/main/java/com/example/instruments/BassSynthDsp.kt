@@ -75,7 +75,7 @@ class BassSynthDsp(private val sampleRate: Int) {
 
     private val invSr = 1f / sampleRate.coerceAtLeast(8000)
     private val maxCutoffHz = sampleRate * 0.42f
-    private val piOverSr = (PI / sampleRate.coerceAtLeast(8000)).toFloat()
+    private val piOverTwoSr = (PI / (2.0 * sampleRate.coerceAtLeast(8000))).toFloat()
 
     fun applyParams(p: BassParams) {
         wave = p.wave
@@ -233,8 +233,8 @@ class BassSynthDsp(private val sampleRate: Int) {
         // Filtre SVF passe-bas résonant suréchantillonné 2x + garde NaN/Inf
         val modCutoff = (smoothCutoffHz * (1f + filtEnv * filterEnvAmount * 3.2f + lfo * 0.80f))
             .coerceIn(60f, maxCutoffHz)
-        // Approximation précise de sin(pi * fc / sr) via table sinus
-        val fNorm = (modCutoff * piOverSr)
+        // Coefficient exact pour SVF suréchantillonné 2x : sin(pi * fc / (2 * sr))
+        val fNorm = (modCutoff * piOverTwoSr)
         val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
         val q = (1f - smoothResonance * 0.82f).coerceIn(0.22f, 1f)
         if (!s.isFinite()) s = 0f

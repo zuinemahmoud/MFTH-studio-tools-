@@ -19,14 +19,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -95,11 +95,13 @@ fun AiQuickSheet(
     onOpenFullAiStudio: () -> Unit,
     onDismiss: () -> Unit,
     onOfflineRescue: () -> Unit = {},
+    activeDestinationLabel: String? = null,
+    initialCategory: AiActionCategory = AiActionCategory.ALL,
 ) {
     val tokens = PulseForgeTheme.tokens
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var promptText by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(AiActionCategory.ALL) }
+    var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     val filteredActions = remember(selectedCategory) {
         AiQuickActionsCatalog.filterByCategory(selectedCategory)
     }
@@ -143,7 +145,15 @@ fun AiQuickSheet(
                             color = tokens.textPrimary,
                         )
                         Text(
-                            text = "${config.provider.label} · ${controlMode.label}",
+                            text = buildString {
+                                append(config.provider.label)
+                                append(" · ")
+                                append(controlMode.label)
+                                if (!activeDestinationLabel.isNullOrBlank()) {
+                                    append(" · ")
+                                    append(activeDestinationLabel)
+                                }
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.accentPrimary,
                             maxLines = 1,
@@ -158,7 +168,7 @@ fun AiQuickSheet(
                     },
                     modifier = Modifier.testTag("ai_quick_open_full"),
                 ) {
-                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Studio IA")
                 }
@@ -216,7 +226,7 @@ fun AiQuickSheet(
                         .height(48.dp)
                         .testTag("ai_quick_send"),
                 ) {
-                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Générer")
                 }
@@ -240,7 +250,7 @@ fun AiQuickSheet(
                     enabled = canUndo,
                     modifier = Modifier.height(48.dp),
                 ) {
-                    Icon(Icons.Filled.Undo, contentDescription = "Annuler la dernière modification")
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Annuler la dernière modification")
                 }
             }
 

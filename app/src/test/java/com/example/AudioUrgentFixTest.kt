@@ -246,4 +246,63 @@ class AudioUrgentFixTest {
         val loadPct = (elapsedNs / audioDurationNs) * 100.0
         assertTrue("Expected DSP load < 50%, got ${"%.2f".format(loadPct)}%", loadPct < 50.0)
     }
+
+    @Test
+    fun svfHighCutoffResonance_remainsStableAndBounded() {
+        val sr = 48000
+        val bass = BassSynthDsp(sr).apply {
+            wave = WaveType.SAW
+            cutoffHz = 14000f
+            resonance = 0.90f
+            drive = 0.85f
+            noteOn(48, 0f, 1.0f, accent = true, slide = false, gateSamples = sr.toLong())
+        }
+        val poly = PolySynthDsp(sr).apply {
+            osc1Wave = WaveType.SQUARE
+            cutoffHz = 16000f
+            resonance = 0.90f
+            noteOn(72, 0f, 1.0f, gateSamples = sr.toLong())
+        }
+        val fx = BusFxChainProcessor(sr, maxSlots = 1)
+        val djSlots = listOf(
+            FxSlot(id = "dj_lp", type = FxType.DJ_FILTER, mix = 1f, p1 = 0.46f, p2 = 0.95f, bypass = false),
+        )
+        for (i in 0 until 4800) {
+            val b = bass.processSample()
+            val p = poly.processSample()
+            assertTrue("Bass sample non-finite/out of bounds at $i: $b", b.isFinite() && b in -1f..1f)
+            assertTrue("Poly sample non-finite/out of bounds at $i: $p", p.isFinite() && p in -1f..1f)
+            fx.processStereo(b + p, b - p, djSlots, bpm = 128, sidechainEnv = 0f)
+            assertTrue("DJ filter L invalid at $i: ${fx.outL}", fx.outL.isFinite())
+            assertTrue("DJ filter R invalid at $i: ${fx.outR}", fx.outR.isFinite())
+        }
+    }
+
+    @Test
+    fun contextualAiQuickActions_mapEachDestination() {
+        assertEquals(
+            com.example.ai.AiActionCategory.RHYTHM,
+            com.example.ai.AiQuickActionsCatalog.recommendedCategoryFor("pads"),
+        )
+        assertEquals(
+            com.example.ai.AiActionCategory.BASS,
+            com.example.ai.AiQuickActionsCatalog.recommendedCategoryFor("bass"),
+        )
+        assertEquals(
+            com.example.ai.AiActionCategory.MELODY,
+            com.example.ai.AiQuickActionsCatalog.recommendedCategoryFor("synth"),
+        )
+        assertEquals(
+            com.example.ai.AiActionCategory.MIX_FX,
+            com.example.ai.AiQuickActionsCatalog.recommendedCategoryFor("mixer_fx"),
+        )
+        assertEquals(
+            com.example.ai.AiActionCategory.LIVE,
+            com.example.ai.AiQuickActionsCatalog.recommendedCategoryFor("live"),
+        )
+
+        val bassActions = com.example.ai.AiQuickActionsCatalog.contextualActionsFor("bass", limit = 4)
+        assertEquals(4, bassActions.size)
+        assertEquals(com.example.ai.AiActionCategory.BASS, bassActions.first().category)
+    }
 }
