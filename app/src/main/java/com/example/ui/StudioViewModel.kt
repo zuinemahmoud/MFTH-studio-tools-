@@ -43,6 +43,8 @@ import com.example.ai.ModelTransferProgress
 import com.example.ai.StudioAiContext
 import com.example.audio.AudioEngine
 import com.example.audio.AudioEngineStats
+import com.example.audio.DeviceAudioProfiler
+import com.example.audio.RecommendedAudioProfile
 import com.example.composer.StyleTemplate
 import com.example.composer.StyleTemplates
 import com.example.core.params.ParameterRegistry
@@ -218,6 +220,8 @@ data class StudioUiState(
     val lastCloudTestResult: CloudConnectionTestResult? = null,
     val fallbackChain: List<AiFallbackNode> = emptyList(),
     val waveformPreviews: Map<String, List<Float>> = emptyMap(),
+    val recommendedAudioProfile: RecommendedAudioProfile? = null,
+    val isAnalyzingAudio: Boolean = false,
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -375,10 +379,54 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 val s = runCatching { settingsStore.settings.first() }.getOrDefault(StudioSettings())
-                audioEngine.setBufferFrames(s.bufferFrames)
-                audioEngine.setLowLatencyMode(s.lowLatencyMode)
+                audioEngine.setAutoAdaptEnabled(s.autoAudioAdapt)
+                var activeSettings = s
+                var initialProfile: RecommendedAudioProfile? = null
 
-                val existingId = s.lastProjectId
+                if (!s.autoSetupApplied) {
+                    val detected = withContext(Dispatchers.Default) {
+                        runCatching { DeviceAudioProfiler.detectAndRecommend(app, withBenchmark = true) }.getOrNull()
+                    }
+                    if (detected != null) {
+                        initialProfile = detected
+                        val targetCal = if (s.calibrationMs == 0 && detected.recommendedCalibrationMs > 0) {
+                            detected.recommendedCalibrationMs
+                        } else {
+                            s.calibrationMs
+                        }
+                        runCatching {
+                            settingsStore.saveAutoSetupProfile(
+                                bufferFrames = detected.bufferFrames,
+                                lowLatencyMode = detected.lowLatencyMode,
+                                burstMultiplier = detected.burstMultiplier,
+                                profileLabel = detected.tier.label,
+                            )
+                            if (targetCal != s.calibrationMs) {
+                                settingsStore.setCalibrationMs(targetCal)
+                            }
+                        }
+                        audioEngine.applyAudioProfile(
+                            bufferFrames = detected.bufferFrames,
+                            lowLatency = detected.lowLatencyMode,
+                            burstMultiplier = detected.burstMultiplier,
+                        )
+                        activeSettings = s.copy(
+                            bufferFrames = detected.bufferFrames,
+                            lowLatencyMode = detected.lowLatencyMode,
+                            audioBurstMultiplier = detected.burstMultiplier,
+                            autoSetupApplied = true,
+                            autoSetupProfileLabel = detected.tier.label,
+                            calibrationMs = targetCal,
+                        )
+                        _messages.tryEmit("Setup audio adapté automatiquement : ${detected.tier.label} (${detected.bufferFrames} fr).")
+                    } else {
+                        audioEngine.applyAudioProfile(s.bufferFrames, s.lowLatencyMode, s.audioBurstMultiplier)
+                    }
+                } else {
+                    audioEngine.applyAudioProfile(s.bufferFrames, s.lowLatencyMode, s.audioBurstMultiplier)
+                }
+
+                val existingId = activeSettings.lastProjectId
                 val loaded = if (existingId != null) runCatching { repository.loadProject(existingId) }.getOrNull() else null
                 val firstFromDb = loaded ?: runCatching {
                     repository.projects.first().firstOrNull()?.let { repository.loadProject(it.id) }
@@ -392,8 +440,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isLoading = false,
                         project = project,
-                        settings = s,
+                        settings = activeSettings,
+                        recommendedAudioProfile = initialProfile ?: it.recommendedAudioProfile,
                     )
+                }
+                if (initialProfile == null) {
+                    viewModelScope.launch(Dispatchers.Default) {
+                        val quickProfile = runCatching {
+                            DeviceAudioProfiler.detectAndRecommend(app, withBenchmark = false)
+                        }.getOrNull()
+                        if (quickProfile != null) {
+                            _uiState.update { it.copy(recommendedAudioProfile = quickProfile) }
+                        }
+                    }
                 }
                 seedFactorySamplePackIfNeeded()
             } catch (t: Throwable) {
@@ -1059,6 +1118,76 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             settingsStore.setLowLatency(enabled)
             audioEngine.setLowLatencyMode(enabled)
+        }
+    }
+
+    fun setAutoAudioAdapt(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setAutoAudioAdapt(enabled)
+            audioEngine.setAutoAdaptEnabled(enabled)
+            _messages.tryEmit(
+                if (enabled) "Adaptation audio automatique activée."
+                else "Adaptation audio automatique désactivée.",
+            )
+        }
+    }
+
+    fun runAutoAudioDetection(applyResult: Boolean = true) {
+        if (_uiState.value.isAnalyzingAudio) return
+        _uiState.update { it.copy(isAnalyzingAudio = true) }
+        viewModelScope.launch {
+            try {
+                val profile = withContext(Dispatchers.Default) {
+                    DeviceAudioProfiler.detectAndRecommend(app, withBenchmark = true)
+                }
+                if (applyResult) {
+                    val curCal = _uiState.value.settings.calibrationMs
+                    val targetCal = if (profile.recommendedCalibrationMs > 0) profile.recommendedCalibrationMs else curCal
+                    runCatching {
+                        settingsStore.saveAutoSetupProfile(
+                            bufferFrames = profile.bufferFrames,
+                            lowLatencyMode = profile.lowLatencyMode,
+                            burstMultiplier = profile.burstMultiplier,
+                            profileLabel = profile.tier.label,
+                        )
+                        if (targetCal != curCal) {
+                            settingsStore.setCalibrationMs(targetCal)
+                        }
+                    }
+                    audioEngine.clearClipIndicator()
+                    audioEngine.resetUnderrunCounter()
+                    audioEngine.applyAudioProfile(
+                        bufferFrames = profile.bufferFrames,
+                        lowLatency = profile.lowLatencyMode,
+                        burstMultiplier = profile.burstMultiplier,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isAnalyzingAudio = false,
+                            recommendedAudioProfile = profile,
+                            settings = it.settings.copy(
+                                bufferFrames = profile.bufferFrames,
+                                lowLatencyMode = profile.lowLatencyMode,
+                                audioBurstMultiplier = profile.burstMultiplier,
+                                autoSetupApplied = true,
+                                autoSetupProfileLabel = profile.tier.label,
+                                calibrationMs = targetCal,
+                            ),
+                        )
+                    }
+                    _messages.tryEmit("Optimisé pour ce téléphone : ${profile.tier.label} (${profile.bufferFrames} fr, ${profile.burstMultiplier}× bloc).")
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isAnalyzingAudio = false,
+                            recommendedAudioProfile = profile,
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+                _uiState.update { it.copy(isAnalyzingAudio = false) }
+                _messages.tryEmit("Impossible de terminer l'analyse audio sur cet appareil.")
+            }
         }
     }
 
@@ -2164,10 +2293,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (currentStats.isClipping && master > 0.82f) {
             setMasterGain(0.82f)
         }
-        val curBuf = _uiState.value.settings.bufferFrames
-        if (currentStats.underrunCount >= 3 && curBuf < 512) {
-            setBufferFrames(512)
-            _messages.tryEmit("Audio stabilisé : buffer porté à 512 frames et clip effacé.")
+        val curSettings = _uiState.value.settings
+        val curBuf = curSettings.bufferFrames
+        val curMult = curSettings.audioBurstMultiplier
+        if (currentStats.underrunCount >= 3 && (curSettings.lowLatencyMode || curBuf < 1024 || curMult < 8)) {
+            val safeBuf = maxOf(curBuf, 1024).coerceAtMost(2048)
+            val safeMult = maxOf(curMult, 8).coerceAtMost(12)
+            audioEngine.applyAudioProfile(bufferFrames = safeBuf, lowLatency = false, burstMultiplier = safeMult)
+            viewModelScope.launch {
+                runCatching {
+                    settingsStore.saveAutoSetupProfile(
+                        bufferFrames = safeBuf,
+                        lowLatencyMode = false,
+                        burstMultiplier = safeMult,
+                        profileLabel = "Stabilisé",
+                    )
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    settings = it.settings.copy(
+                        bufferFrames = safeBuf,
+                        lowLatencyMode = false,
+                        audioBurstMultiplier = safeMult,
+                        autoSetupApplied = true,
+                        autoSetupProfileLabel = "Stabilisé",
+                    ),
+                )
+            }
+            _messages.tryEmit("Audio stabilisé : mode Stable, buffer $safeBuf fr (${safeMult}× bloc natif).")
         } else {
             _messages.tryEmit("Santé audio optimisée (clip et compteurs xruns réinitialisés).")
         }

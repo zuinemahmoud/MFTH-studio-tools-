@@ -30,4 +30,9 @@ data class AudioEngineStats(
     val maxMemoryMb: Int = 0,
     val testSineEnabled: Boolean = false,
     val isStableMode: Boolean = true,
+    val activeFormatLabel: String = "PCM Float 32",
+    val outputRouteLabel: String = "Haut-parleur",
+    val activeBurstMultiplier: Int = 6,
+    val autoAdaptationCount: Int = 0,
+    val lastAdaptationReason: String = "",
 )

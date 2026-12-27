@@ -20,6 +20,10 @@ private val Context.pulseForgeDataStore by preferencesDataStore(name = "pulsefor
 data class StudioSettings(
     val bufferFrames: Int = 512,
     val lowLatencyMode: Boolean = false,
+    val audioBurstMultiplier: Int = 6,
+    val autoAudioAdapt: Boolean = true,
+    val autoSetupApplied: Boolean = false,
+    val autoSetupProfileLabel: String = "",
     val hapticsEnabled: Boolean = true,
     val velocityCurve: VelocityCurve = VelocityCurve.LINEAR,
     val calibrationMs: Int = 0,
@@ -52,6 +56,10 @@ class SettingsStore(private val context: Context) {
     private object Keys {
         val BUFFER_FRAMES = intPreferencesKey("buffer_frames")
         val LOW_LATENCY = booleanPreferencesKey("low_latency")
+        val AUDIO_BURST_MULT = intPreferencesKey("audio_burst_mult")
+        val AUTO_AUDIO_ADAPT = booleanPreferencesKey("auto_audio_adapt")
+        val AUTO_SETUP_APPLIED = booleanPreferencesKey("auto_setup_applied")
+        val AUTO_SETUP_LABEL = stringPreferencesKey("auto_setup_label")
         val HAPTICS = booleanPreferencesKey("haptics")
         val VELOCITY_CURVE = stringPreferencesKey("velocity_curve")
         val CALIBRATION_MS = intPreferencesKey("calibration_ms")
@@ -84,6 +92,10 @@ class SettingsStore(private val context: Context) {
         StudioSettings(
             bufferFrames = prefs[Keys.BUFFER_FRAMES] ?: 512,
             lowLatencyMode = prefs[Keys.LOW_LATENCY] ?: false,
+            audioBurstMultiplier = prefs[Keys.AUDIO_BURST_MULT] ?: 6,
+            autoAudioAdapt = prefs[Keys.AUTO_AUDIO_ADAPT] ?: true,
+            autoSetupApplied = prefs[Keys.AUTO_SETUP_APPLIED] ?: false,
+            autoSetupProfileLabel = prefs[Keys.AUTO_SETUP_LABEL] ?: "",
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
             velocityCurve = VelocityCurve.fromId(prefs[Keys.VELOCITY_CURVE] ?: "linear"),
             calibrationMs = prefs[Keys.CALIBRATION_MS] ?: 0,
@@ -119,6 +131,25 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setLowLatency(enabled: Boolean) {
         context.pulseForgeDataStore.edit { it[Keys.LOW_LATENCY] = enabled }
+    }
+
+    suspend fun setAutoAudioAdapt(enabled: Boolean) {
+        context.pulseForgeDataStore.edit { it[Keys.AUTO_AUDIO_ADAPT] = enabled }
+    }
+
+    suspend fun saveAutoSetupProfile(
+        bufferFrames: Int,
+        lowLatencyMode: Boolean,
+        burstMultiplier: Int,
+        profileLabel: String,
+    ) {
+        context.pulseForgeDataStore.edit {
+            it[Keys.BUFFER_FRAMES] = bufferFrames
+            it[Keys.LOW_LATENCY] = lowLatencyMode
+            it[Keys.AUDIO_BURST_MULT] = burstMultiplier.coerceIn(4, 12)
+            it[Keys.AUTO_SETUP_APPLIED] = true
+            it[Keys.AUTO_SETUP_LABEL] = profileLabel
+        }
     }
 
     suspend fun setHaptics(enabled: Boolean) {

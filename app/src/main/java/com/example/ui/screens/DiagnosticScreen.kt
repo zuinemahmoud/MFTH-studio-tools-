@@ -10,16 +10,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -44,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.audio.AudioEngineStats
+import com.example.audio.AudioStabilityTier
+import com.example.audio.RecommendedAudioProfile
 import com.example.data.StudioSettings
 import com.example.sequencer.VelocityCurve
 import com.example.ui.components.StudioKnob
@@ -67,6 +75,10 @@ fun DiagnosticScreen(
     onPanic: () -> Unit,
     onToggleTestSine: (Boolean) -> Unit = {},
     statsFlow: StateFlow<AudioEngineStats>? = null,
+    recommendedProfile: RecommendedAudioProfile? = null,
+    isAnalyzingAudio: Boolean = false,
+    onRunAutoDetect: () -> Unit = {},
+    onAutoAudioAdaptChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -108,6 +120,16 @@ fun DiagnosticScreen(
             }
         }
 
+        // Carte Détection & adaptation automatique par téléphone
+        AutoAudioSetupCard(
+            liveStats = liveStats,
+            settings = settings,
+            recommendedProfile = recommendedProfile,
+            isAnalyzing = isAnalyzingAudio,
+            onRunAutoDetect = onRunAutoDetect,
+            onAutoAudioAdaptChange = onAutoAudioAdaptChange,
+        )
+
         // Cartes métriques temps réel
         Column(
             modifier = Modifier
@@ -121,11 +143,16 @@ fun DiagnosticScreen(
             MetricRow(
                 label = stringResource(R.string.diag_engine_type),
                 value = if (liveStats.isStableMode) {
-                    "${stringResource(R.string.diag_engine_value)} · ${stringResource(R.string.diag_mode_stable)}"
+                    "${liveStats.activeFormatLabel} · ${stringResource(R.string.diag_mode_stable)}"
                 } else {
-                    "${stringResource(R.string.diag_engine_value)} · ${stringResource(R.string.diag_mode_low_latency)}"
+                    "${liveStats.activeFormatLabel} · ${stringResource(R.string.diag_mode_low_latency)}"
                 },
                 valueColor = tokens.accentPrimary,
+            )
+            MetricRow(
+                label = stringResource(R.string.diag_output_route),
+                value = "${liveStats.outputRouteLabel} · ${liveStats.activeBurstMultiplier}× bloc natif",
+                valueColor = tokens.accentSecondary,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 MetricTile(
@@ -277,7 +304,7 @@ fun DiagnosticScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Text(
-                                text = if (settings.lowLatencyMode) "4× bloc natif" else "6× bloc natif (recommandé)",
+                                text = if (settings.lowLatencyMode) "4× bloc natif" else "${settings.audioBurstMultiplier}× bloc natif (recommandé)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.textMuted,
                             )
@@ -431,3 +458,208 @@ private fun MetricTile(
         Text(value, style = MaterialTheme.typography.titleSmall, color = color, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
+
+@Composable
+private fun AutoAudioSetupCard(
+    liveStats: AudioEngineStats,
+    settings: StudioSettings,
+    recommendedProfile: RecommendedAudioProfile?,
+    isAnalyzing: Boolean,
+    onRunAutoDetect: () -> Unit,
+    onAutoAudioAdaptChange: (Boolean) -> Unit,
+) {
+    val tokens = PulseForgeTheme.tokens
+    val tierColor = when (recommendedProfile?.tier) {
+        AudioStabilityTier.PRO_LOW_LATENCY -> tokens.accentSuccess
+        AudioStabilityTier.BALANCED_STABLE -> tokens.accentPrimary
+        AudioStabilityTier.SAFE_COMPAT -> tokens.accentWarning
+        AudioStabilityTier.ULTRA_SAFE -> tokens.accentDanger
+        null -> tokens.accentPrimary
+    }
+    val tierLabel = recommendedProfile?.tier?.label
+        ?: settings.autoSetupProfileLabel.ifBlank { "Auto" }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(tokens.surfaceElevated)
+            .border(1.dp, tierColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = null,
+                    tint = tierColor,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = stringResource(R.string.diag_auto_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = tokens.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Surface(
+                color = tierColor.copy(alpha = 0.18f),
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text(
+                    text = tierLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tierColor,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        if (recommendedProfile != null) {
+            val facts = recommendedProfile.facts
+            val deviceTitle = "${facts.manufacturer} ${facts.model}".trim().ifBlank { "Appareil Android" }
+            Text(
+                text = "$deviceTitle · API ${facts.sdkInt} · ${facts.cpuCores} cœurs · ${facts.totalRamMb} Mo RAM",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary,
+            )
+            Text(
+                text = recommendedProfile.summary,
+                style = MaterialTheme.typography.labelMedium,
+                color = tierColor,
+                fontWeight = FontWeight.SemiBold,
+            )
+            recommendedProfile.benchmark?.let { bench ->
+                val benchColor = when {
+                    !bench.isClean || bench.cpuLoadPercent >= 55f -> tokens.accentDanger
+                    bench.cpuLoadPercent >= 32f -> tokens.accentWarning
+                    else -> tokens.accentSuccess
+                }
+                MetricRow(
+                    label = stringResource(R.string.diag_benchmark_label),
+                    value = if (bench.isClean) {
+                        "${"%.1f".format(bench.cpuLoadPercent)}% temps réel (${bench.renderedFrames} fr)"
+                    } else {
+                        "Anomalie détectée"
+                    },
+                    valueColor = benchColor,
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                recommendedProfile.reasons.take(4).forEach { reason ->
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = tierColor.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(13.dp),
+                        )
+                        Text(
+                            text = reason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (liveStats.autoAdaptationCount > 0 || liveStats.lastAdaptationReason.isNotBlank()) {
+            Surface(
+                color = tokens.surfaceHighest,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "${stringResource(R.string.diag_adapt_count)} : ${liveStats.autoAdaptationCount}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.accentWarning,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (liveStats.lastAdaptationReason.isNotBlank()) {
+                        Text(
+                            text = liveStats.lastAdaptationReason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        Button(
+            onClick = onRunAutoDetect,
+            enabled = !isAnalyzing,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = tokens.accentPrimary,
+                contentColor = tokens.background,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("diag_auto_detect_button"),
+        ) {
+            if (isAnalyzing) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = tokens.background,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.padding(start = 8.dp))
+                Text(
+                    text = stringResource(R.string.diag_auto_detect_running),
+                    fontWeight = FontWeight.Bold,
+                )
+            } else {
+                Icon(Icons.Filled.AutoFixHigh, contentDescription = null)
+                Spacer(modifier = Modifier.padding(start = 8.dp))
+                Text(
+                    text = stringResource(R.string.diag_auto_detect_button),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(
+                    text = stringResource(R.string.diag_auto_adapt_title),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.textPrimary,
+                )
+                Text(
+                    text = stringResource(R.string.diag_auto_adapt_sub),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textMuted,
+                )
+            }
+            Switch(
+                checked = settings.autoAudioAdapt,
+                onCheckedChange = onAutoAudioAdaptChange,
+                colors = SwitchDefaults.colors(checkedTrackColor = tokens.accentPrimary),
+                modifier = Modifier.testTag("diag_auto_adapt_switch"),
+            )
+        }
+    }
+}
+

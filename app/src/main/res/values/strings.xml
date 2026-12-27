@@ -178,6 +178,15 @@
     <string name="diag_mode_low_latency">Faible latence</string>
     <string name="diag_test_sine_start">Test sinus (440 Hz)</string>
     <string name="diag_test_sine_stop">Arrêter le test sinus</string>
+    <string name="diag_auto_title">Setup auto du téléphone</string>
+    <string name="diag_auto_detect_button">Analyser &amp; optimiser ce téléphone</string>
+    <string name="diag_auto_detect_running">Analyse matérielle &amp; DSP en cours…</string>
+    <string name="diag_auto_adapt_title">Adaptation auto en continu</string>
+    <string name="diag_auto_adapt_sub">Basculer vers Stable en cas de Bluetooth ou coupures répétées</string>
+    <string name="diag_format">Format actif</string>
+    <string name="diag_output_route">Sortie</string>
+    <string name="diag_adapt_count">Adaptations auto</string>
+    <string name="diag_benchmark_label">Benchmark DSP</string>
 
     <!-- Tutoriel rapide / Aide -->
     <string name="guide_title">Démarrage rapide (60s)</string>

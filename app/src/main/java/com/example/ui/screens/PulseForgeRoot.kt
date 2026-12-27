@@ -642,6 +642,10 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onPanic = viewModel::panic,
                                 onToggleTestSine = viewModel::setTestSineEnabled,
                                 statsFlow = viewModel.audioStats,
+                                recommendedProfile = ui.recommendedAudioProfile,
+                                isAnalyzingAudio = ui.isAnalyzingAudio,
+                                onRunAutoDetect = { viewModel.runAutoAudioDetection(applyResult = true) },
+                                onAutoAudioAdaptChange = viewModel::setAutoAudioAdapt,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }

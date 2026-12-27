@@ -305,4 +305,121 @@ class AudioUrgentFixTest {
         assertEquals(4, bassActions.size)
         assertEquals(com.example.ai.AiActionCategory.BASS, bassActions.first().category)
     }
+
+    @Test
+    fun deviceAudioProfiler_recommendsCorrectTierAndSafeSettingsForAllPhoneTypes() {
+        val baseFacts = com.example.audio.DeviceHardwareFacts(
+            manufacturer = "Google",
+            model = "Pixel 9",
+            device = "tokay",
+            hardware = "tensor",
+            sdkInt = 35,
+            cpuCores = 8,
+            totalRamMb = 12000,
+            maxHeapMb = 512,
+            isLowRamDevice = false,
+            hasLowLatencyFeature = true,
+            hasProAudioFeature = true,
+            nativeSampleRate = 48000,
+            nativeBurstFrames = 192,
+            minFloatBufferFrames = 192,
+            outputRoute = com.example.audio.AudioOutputRoute.WIRED,
+            isEmulator = false,
+        )
+
+        // 1. Flagship with low DSP benchmark -> PRO_LOW_LATENCY (still safe & stable)
+        val fastBench = com.example.audio.DspBenchmarkResult(
+            cpuLoadPercent = 8.5f,
+            renderedFrames = 10560,
+            sampleRate = 48000,
+            isClean = true,
+            elapsedMs = 18.7f,
+        )
+        val pro = com.example.audio.DeviceAudioProfiler.recommendProfile(baseFacts, fastBench)
+        assertEquals(com.example.audio.AudioStabilityTier.PRO_LOW_LATENCY, pro.tier)
+        assertFalse(pro.lowLatencyMode)
+        assertFalse(pro.preferPcm16Fallback)
+        assertEquals(6, pro.burstMultiplier)
+        assertTrue(pro.bufferFrames in 512..1024)
+
+        // 2. USB flagship allows tighter aligned buffer (>= 256)
+        val usbPro = com.example.audio.DeviceAudioProfiler.recommendProfile(
+            baseFacts.copy(outputRoute = com.example.audio.AudioOutputRoute.USB),
+            fastBench,
+        )
+        assertEquals(com.example.audio.AudioStabilityTier.PRO_LOW_LATENCY, usbPro.tier)
+        assertTrue(usbPro.bufferFrames in 256..1024)
+
+        // 3. Mid-range phone without pro/low-latency feature -> BALANCED_STABLE
+        val midFacts = baseFacts.copy(
+            hasLowLatencyFeature = false,
+            hasProAudioFeature = false,
+            totalRamMb = 6000,
+        )
+        val balanced = com.example.audio.DeviceAudioProfiler.recommendProfile(midFacts, fastBench)
+        assertEquals(com.example.audio.AudioStabilityTier.BALANCED_STABLE, balanced.tier)
+        assertTrue(balanced.bufferFrames in 512..1024)
+
+        // 4. Bluetooth output -> SAFE_COMPAT with +40 ms calibration & 8x burst multiplier
+        val btProfile = com.example.audio.DeviceAudioProfiler.recommendProfile(
+            baseFacts.copy(outputRoute = com.example.audio.AudioOutputRoute.BLUETOOTH),
+            fastBench,
+        )
+        assertEquals(com.example.audio.AudioStabilityTier.SAFE_COMPAT, btProfile.tier)
+        assertEquals(8, btProfile.burstMultiplier)
+        assertEquals(40, btProfile.recommendedCalibrationMs)
+        assertTrue(btProfile.bufferFrames >= 1024)
+
+        // 5. Emulator -> ULTRA_SAFE
+        val emuProfile = com.example.audio.DeviceAudioProfiler.recommendProfile(
+            baseFacts.copy(isEmulator = true),
+            fastBench,
+        )
+        assertEquals(com.example.audio.AudioStabilityTier.ULTRA_SAFE, emuProfile.tier)
+        assertEquals(10, emuProfile.burstMultiplier)
+        assertTrue(emuProfile.bufferFrames >= 1024)
+
+        // 6. Low-RAM + unsupported Float32 -> ULTRA_SAFE + PCM16 fallback flag
+        val lowRamProfile = com.example.audio.DeviceAudioProfiler.recommendProfile(
+            baseFacts.copy(isLowRamDevice = true, totalRamMb = 1800, minFloatBufferFrames = -1),
+            null,
+        )
+        assertEquals(com.example.audio.AudioStabilityTier.ULTRA_SAFE, lowRamProfile.tier)
+        assertTrue(lowRamProfile.preferPcm16Fallback)
+
+        // 7. Heavy DSP benchmark (>= 55%) -> ULTRA_SAFE
+        val slowBench = fastBench.copy(cpuLoadPercent = 62f)
+        val slowProfile = com.example.audio.DeviceAudioProfiler.recommendProfile(baseFacts, slowBench)
+        assertEquals(com.example.audio.AudioStabilityTier.ULTRA_SAFE, slowProfile.tier)
+    }
+
+    @Test
+    fun deviceAudioProfiler_detectsEmulatorAndRunsCleanBenchmark() {
+        assertTrue(
+            com.example.audio.DeviceAudioProfiler.isLikelyEmulator(
+                manufacturer = "Google",
+                model = "sdk_gphone64_x86_64",
+                device = "emu64xa",
+                hardware = "ranchu",
+                fingerprint = "google/sdk_gphone64_x86_64",
+            ),
+        )
+        assertFalse(
+            com.example.audio.DeviceAudioProfiler.isLikelyEmulator(
+                manufacturer = "Samsung",
+                model = "SM-S928B",
+                device = "e3q",
+                hardware = "qcom",
+                fingerprint = "samsung/e3qxxx/e3q:15/AP3A",
+            ),
+        )
+
+        val bench = com.example.audio.DeviceAudioProfiler.runQuickDspBenchmark(48000, durationMs = 100)
+        assertTrue("Expected clean DSP benchmark", bench.isClean)
+        assertTrue("Expected renderedFrames > 0", bench.renderedFrames > 0)
+        assertTrue("Expected cpuLoadPercent >= 0", bench.cpuLoadPercent >= 0f)
+        assertTrue("Expected elapsedMs > 0", bench.elapsedMs > 0f)
+        assertEquals(48000, bench.sampleRate)
+    }
 }
+

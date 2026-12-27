@@ -44,6 +44,13 @@ interface AudioEngine {
     fun setCountInEnabled(enabled: Boolean)
     fun setBufferFrames(frames: Int)
     fun setLowLatencyMode(enabled: Boolean)
+    fun setBurstMultiplier(multiplier: Int) {}
+    fun setAutoAdaptEnabled(enabled: Boolean) {}
+    fun applyAudioProfile(bufferFrames: Int, lowLatency: Boolean, burstMultiplier: Int) {
+        setBurstMultiplier(burstMultiplier)
+        setLowLatencyMode(lowLatency)
+        setBufferFrames(bufferFrames)
+    }
     fun setTestSineEnabled(enabled: Boolean) {}
     fun resetUnderrunCounter()
 
