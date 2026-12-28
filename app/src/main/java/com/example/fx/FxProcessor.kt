@@ -53,6 +53,9 @@ class BusFxChainProcessor(
 
         var env = 0f
         var stutterPos = 0
+        var stutterLoopLen = 0
+        var stutterCaptured = false
+        var wasStutterActive = false
         var tapeReadPos = 0.0
         var tapeSpeed = 1.0
         var wasTapeActive = false
@@ -70,6 +73,9 @@ class BusFxChainProcessor(
             holdL = 0f; holdR = 0f; holdCounter = 0
             env = 0f
             stutterPos = 0
+            stutterLoopLen = 0
+            stutterCaptured = false
+            wasStutterActive = false
             tapeSpeed = 1.0
             wasTapeActive = false
         }
@@ -81,7 +87,7 @@ class BusFxChainProcessor(
     private val compAttCoeff = FastDsp.smoothingCoeff(12f, sampleRate)
     private val compRelCoeff = FastDsp.smoothingCoeff(140f, sampleRate)
     private val eqLowAlpha = (2.0 * PI * 240.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.005f, 0.45f)
-    private val eqHighAlpha = (2.0 * PI * 2800.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.05f, 0.85f)
+    private val eqHighAlpha = (2.0 * PI * 2800.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.05f, 0.62f)
 
     @JvmField var outL: Float = 0f
     @JvmField var outR: Float = 0f
@@ -124,6 +130,11 @@ class BusFxChainProcessor(
                 if (st.wasTapeActive) {
                     st.wasTapeActive = false
                     st.tapeSpeed = 1.0
+                }
+                if (st.wasStutterActive) {
+                    st.wasStutterActive = false
+                    st.stutterCaptured = false
+                    st.stutterPos = 0
                 }
                 continue
             }
@@ -348,18 +359,30 @@ class BusFxChainProcessor(
                         p1 < 0.66f -> 0.25f
                         else -> 0.125f
                     }
-                    val loopLen = (beatSamples * div).toInt().coerceIn(256, st.delayLen - 1)
-                    if (st.stutterPos == 0) {
-                        st.delayL[st.delayWrite] = l
-                        st.delayR[st.delayWrite] = r
+                    val targetLoopLen = (beatSamples * div).toInt().coerceIn(256, st.delayLen - 1)
+                    if (!st.wasStutterActive || st.stutterLoopLen != targetLoopLen) {
+                        st.wasStutterActive = true
+                        st.stutterCaptured = false
+                        st.stutterLoopLen = targetLoopLen
+                        st.stutterPos = 0
                     }
-                    var readIdx = st.delayWrite - (loopLen - st.stutterPos)
-                    while (readIdx < 0) readIdx += st.delayLen
-                    if (readIdx >= st.delayLen) readIdx %= st.delayLen
-                    wl = st.delayL[readIdx]
-                    wr = st.delayR[readIdx]
-                    st.delayWrite = if (st.delayWrite + 1 >= st.delayLen) 0 else st.delayWrite + 1
-                    st.stutterPos = if (st.stutterPos + 1 >= loopLen) 0 else st.stutterPos + 1
+                    val loopLen = st.stutterLoopLen
+                    if (!st.stutterCaptured) {
+                        // Phase de capture complète : évite toute lecture d'anciens échantillons résiduels
+                        st.delayL[st.stutterPos] = l
+                        st.delayR[st.stutterPos] = r
+                        wl = l
+                        wr = r
+                        st.stutterPos++
+                        if (st.stutterPos >= loopLen) {
+                            st.stutterCaptured = true
+                            st.stutterPos = 0
+                        }
+                    } else {
+                        wl = st.delayL[st.stutterPos]
+                        wr = st.delayR[st.stutterPos]
+                        st.stutterPos = if (st.stutterPos + 1 >= loopLen) 0 else st.stutterPos + 1
+                    }
                 }
 
                 FxType.TAPE_STOP -> {

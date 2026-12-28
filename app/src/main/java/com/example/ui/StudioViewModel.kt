@@ -3066,45 +3066,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun exportAllStemsZip(
-        uri: Uri,
-        bitDepth: WavBitDepth,
-        scope: ExportScope,
-        repeatCount: Int,
-    ) {
-        val snapshot = _uiState.value.project
-        _uiState.update { it.copy(isExporting = true, exportProgress = 0f, lastExportSummary = null) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val customPadSamples = audioEngine.getCustomPadSamplesSnapshot()
-                app.contentResolver.openOutputStream(uri)?.use { out ->
-                    WavEncoder.renderStemsZip(
-                        project = snapshot,
-                        output = out,
-                        baseName = snapshot.name,
-                        sampleRate = audioEngine.currentSampleRate,
-                        bitDepth = bitDepth,
-                        scope = scope,
-                        repeatCount = repeatCount,
-                        customPadSamples = customPadSamples,
-                        onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p) } },
-                    )
-                } ?: error("Impossible d'ouvrir l'archive ZIP de destination.")
-            }.onSuccess { (bytesTotal, durationSec) ->
-                val kb = (bytesTotal / 1024L).coerceAtLeast(1L)
-                val durStr = String.format(java.util.Locale.FRANCE, "%.1f s", durationSec)
-                val summary = "4 stems WAV exportés en ZIP (${bitDepth.bits}-bit) : $durStr, $kb Ko non compressé."
-                _uiState.update { it.copy(isExporting = false, exportProgress = 1f, lastExportSummary = summary) }
-                _messages.tryEmit(summary)
-            }.onFailure { err ->
-                val msg = "Échec export stems ZIP : ${err.localizedMessage ?: "erreur d'écriture"}"
-                AppErrorLog.error("export", msg, err)
-                _uiState.update { it.copy(isExporting = false, lastExportSummary = msg) }
-                _messages.tryEmit(msg)
-            }
-        }
-    }
-
     fun exportProjectToMidi(uri: Uri) {
         val snapshot = _uiState.value.project
         _uiState.update { it.copy(isExporting = true, exportProgress = 0.2f) }

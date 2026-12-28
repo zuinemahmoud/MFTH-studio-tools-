@@ -102,11 +102,6 @@ fun ExportMidiScreen(
     ) { uri ->
         if (uri != null) onExportStemsZip(uri, bitDepth, scope, repeats)
     }
-    val createStemsZipLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip"),
-    ) { uri ->
-        if (uri != null) onExportStemsZip(uri, bitDepth, scope, repeats)
-    }
     val createMidiLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("audio/midi"),
     ) { uri ->

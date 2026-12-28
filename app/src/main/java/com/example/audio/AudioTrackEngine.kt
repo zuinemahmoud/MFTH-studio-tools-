@@ -5,12 +5,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import androidx.core.content.ContextCompat
+import com.example.core.AppErrorLog
 import com.example.fx.BusFxChainProcessor
 import com.example.fx.FxSlot
 import com.example.fx.MixerBus
@@ -77,6 +82,10 @@ class AudioTrackEngine(
     private val scDecay = FastDsp.decayMultiplierMs(190f, currentSampleRate)
     private val lastFocusRequestNs = AtomicLong(0L)
 
+    private val outputRouteRef = AtomicReference(DeviceAudioProfiler.detectOutputRoute(audioManager))
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var deviceCallbackRegistered = false
+
     private val _stats = MutableStateFlow(
         AudioEngineStats(
             sampleRate = currentSampleRate,
@@ -84,7 +93,7 @@ class AudioTrackEngine(
             nativeBurstFrames = nativeBurstFrames,
             isStableMode = !initialLowLatency,
             activeFormatLabel = "PCM Float 32",
-            outputRouteLabel = DeviceAudioProfiler.detectOutputRoute(audioManager).label,
+            outputRouteLabel = outputRouteRef.get().label,
             activeBurstMultiplier = if (initialLowLatency) 4 else 6,
         ),
     )
@@ -99,6 +108,7 @@ class AudioTrackEngine(
     @Volatile private var targetBurstMultiplier = if (initialLowLatency) 4 else 6
     @Volatile private var autoAdaptEnabled = true
     @Volatile private var pausedByLifecycle = false
+    @Volatile private var forcePcm16 = false
 
     @Volatile private var activeIsPcm16 = false
     @Volatile private var activeFormatLabel = "PCM Float 32"
@@ -114,6 +124,16 @@ class AudioTrackEngine(
     private val underrunBaseline = AtomicInteger(0)
     private val autoGrowCounter = AtomicInteger(0)
     private val autoAdaptCounter = AtomicInteger(0)
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            handleOutputRouteChange()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            handleOutputRouteChange()
+        }
+    }
 
     // Snapshots immuables échangés sans verrou
     private val kitSamplesRef = AtomicReference(DrumSynthesizer.synthesizeKit(DrumKitType.TR_808, currentSampleRate))
@@ -349,6 +369,7 @@ class AudioTrackEngine(
         if (running) return
         running = true
         registerNoisyReceiver()
+        registerDeviceCallback()
         requestAudioFocus()
         audioThread = Thread(::audioLoop, "PulseForge-Audio").apply {
             isDaemon = true
@@ -360,6 +381,7 @@ class AudioTrackEngine(
         running = false
         audioThread?.join(1500)
         audioThread = null
+        unregisterDeviceCallback()
         unregisterNoisyReceiver()
         abandonAudioFocus()
     }
@@ -607,10 +629,19 @@ class AudioTrackEngine(
         return maxOf(minFrames, minBurstFrames, requestedFrames)
     }
 
-    private fun computeRenderBlockFrames(requestedFrames: Int, lowLatency: Boolean): Int {
+    private fun computeRenderBlockFrames(requestedFrames: Int, lowLatency: Boolean, burstMult: Int = targetBurstMultiplier): Int {
         // Aligné sur un multiple propre de la taille de bloc native
         val base = nativeBurstFrames.coerceIn(64, 1024)
-        val desired = if (lowLatency) base * 2 else maxOf(requestedFrames.coerceIn(256, 2048), base * 2)
+        val stableMinMult = when {
+            burstMult >= 12 -> 4
+            burstMult >= 10 -> 3
+            else -> 2
+        }
+        val desired = if (lowLatency) {
+            base * 2
+        } else {
+            maxOf(requestedFrames.coerceIn(256, 2048), base * stableMinMult)
+        }
         val mult = ((desired + base - 1) / base).coerceIn(1, 16)
         return (mult * base).coerceIn(128, 2048)
     }
@@ -671,6 +702,79 @@ class AudioTrackEngine(
         receiverRegistered = false
     }
 
+    private fun handleOutputRouteChange() {
+        val prev = outputRouteRef.get()
+        val detected = DeviceAudioProfiler.detectOutputRoute(audioManager)
+        outputRouteRef.set(detected)
+        if (detected != prev && autoAdaptEnabled && detected == AudioOutputRoute.BLUETOOTH &&
+            (lowLatencyMode || targetBurstMultiplier < 8)
+        ) {
+            lowLatencyMode = false
+            targetBurstMultiplier = maxOf(targetBurstMultiplier, 8)
+            val reason = "Bluetooth connecté : tampon sécurisé (8×)"
+            lastAdaptationReason = reason
+            autoAdaptCounter.incrementAndGet()
+            AppErrorLog.warn("Audio", reason)
+            restartRequested = true
+        }
+    }
+
+    private fun registerDeviceCallback() {
+        if (deviceCallbackRegistered) return
+        try {
+            outputRouteRef.set(DeviceAudioProfiler.detectOutputRoute(audioManager))
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+            deviceCallbackRegistered = true
+        } catch (_: Throwable) { }
+    }
+
+    private fun unregisterDeviceCallback() {
+        if (!deviceCallbackRegistered) return
+        try {
+            audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+        } catch (_: Throwable) { }
+        deviceCallbackRegistered = false
+    }
+
+    /**
+     * Pré-remplit le tampon AudioTrack avec du silence (non bloquant) avant play()
+     * afin d'éviter les clics et décrochages dès le démarrage ou redémarrage.
+     */
+    private fun primeTrackBuffer(
+        track: AudioTrack,
+        floatSilence: FloatArray,
+        pcm16Silence: ShortArray,
+        isPcm16: Boolean,
+    ) {
+        try {
+            if (isPcm16) {
+                pcm16Silence.fill(0)
+                var remaining = pcm16Silence.size
+                var offset = 0
+                var attempts = 0
+                while (remaining > 0 && attempts < 4) {
+                    val written = track.write(pcm16Silence, offset, remaining, AudioTrack.WRITE_NON_BLOCKING)
+                    if (written <= 0) break
+                    offset += written
+                    remaining -= written
+                    attempts++
+                }
+            } else {
+                floatSilence.fill(0f)
+                var remaining = floatSilence.size
+                var offset = 0
+                var attempts = 0
+                while (remaining > 0 && attempts < 4) {
+                    val written = track.write(floatSilence, offset, remaining, AudioTrack.WRITE_NON_BLOCKING)
+                    if (written <= 0) break
+                    offset += written
+                    remaining -= written
+                    attempts++
+                }
+            }
+        } catch (_: Throwable) { }
+    }
+
     private fun buildAudioTrack(requestedFrames: Int, lowLatency: Boolean, burstMult: Int): AudioTrack {
         val desiredFrames = computeInitialBufferFrames(requestedFrames, lowLatency, burstMult)
 
@@ -725,13 +829,15 @@ class AudioTrackEngine(
             AudioTrack.PERFORMANCE_MODE_NONE
         }
 
-        // 1. Float32 natif au mode demandé
-        tryBuild(currentSampleRate, AudioFormat.ENCODING_PCM_FLOAT, desiredFrames, primaryMode, "PCM Float 32", false)?.let { return it }
-        // 2. Float32 natif en mode standard avec tampon doublé
-        tryBuild(currentSampleRate, AudioFormat.ENCODING_PCM_FLOAT, maxOf(desiredFrames * 2, nativeBurstFrames * 8), AudioTrack.PERFORMANCE_MODE_NONE, "PCM Float 32 (sûr)", false)?.let { return it }
+        // 1 & 2. Float32 natif (ignoré si le HAL a nécessité un repli PCM 16 bits)
+        if (!forcePcm16) {
+            tryBuild(currentSampleRate, AudioFormat.ENCODING_PCM_FLOAT, desiredFrames, primaryMode, "PCM Float 32", false)?.let { return it }
+            tryBuild(currentSampleRate, AudioFormat.ENCODING_PCM_FLOAT, maxOf(desiredFrames * 2, nativeBurstFrames * 8), AudioTrack.PERFORMANCE_MODE_NONE, "PCM Float 32 (sûr)", false)?.let { return it }
+        }
         // 3. Repli PCM 16 bits universel (compatible avec 100 % des téléphones Android)
         val pcm16Frames = maxOf(desiredFrames * 2, nativeBurstFrames * 8, 2048)
-        tryBuild(currentSampleRate, AudioFormat.ENCODING_PCM_16BIT, pcm16Frames, AudioTrack.PERFORMANCE_MODE_NONE, "PCM 16 (secours)", true)?.let { return it }
+        val pcm16Label = if (forcePcm16) "PCM 16 (stable)" else "PCM 16 (secours)"
+        tryBuild(currentSampleRate, AudioFormat.ENCODING_PCM_16BIT, pcm16Frames, AudioTrack.PERFORMANCE_MODE_NONE, pcm16Label, true)?.let { return it }
         // 4. Ultime repli PCM 16 bits 48 kHz standard
         val lastResortBytes = maxOf(
             AudioTrack.getMinBufferSize(48000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(8192),
@@ -784,12 +890,20 @@ class AudioTrackEngine(
         val combStoreR = FloatArray(4)
         var auxBTailRemaining = 0
 
-        var currentRoute = DeviceAudioProfiler.detectOutputRoute(audioManager)
+        // Tampons préalloués par pad (calculés une seule fois par bloc)
+        val padTargetGainL = FloatArray(TOTAL_PADS)
+        val padTargetGainR = FloatArray(TOTAL_PADS)
+        val padTargetFilterAlpha = FloatArray(TOTAL_PADS)
+        val padTargetFilterBypass = BooleanArray(TOTAL_PADS)
+
+        var currentRoute = outputRouteRef.get()
         if (autoAdaptEnabled && currentRoute == AudioOutputRoute.BLUETOOTH && lowLatencyMode) {
             lowLatencyMode = false
             targetBurstMultiplier = maxOf(targetBurstMultiplier, 8)
-            lastAdaptationReason = "Bluetooth détecté : mode stable activé"
+            val reason = "Bluetooth détecté : mode stable activé"
+            lastAdaptationReason = reason
             autoAdaptCounter.incrementAndGet()
+            AppErrorLog.warn("Audio", reason)
         }
 
         var track: AudioTrack? = try {
@@ -797,11 +911,12 @@ class AudioTrackEngine(
         } catch (_: Throwable) {
             null
         }
-        var actualBlockFrames = computeRenderBlockFrames(targetBufferFrames, lowLatencyMode)
+        var actualBlockFrames = computeRenderBlockFrames(targetBufferFrames, lowLatencyMode, targetBurstMultiplier)
         var outBuffer = FloatArray(actualBlockFrames * 2)
         var pcm16OutBuffer = ShortArray(actualBlockFrames * 2)
         if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
             try {
+                primeTrackBuffer(track, outBuffer, pcm16OutBuffer, activeIsPcm16)
                 track.play()
                 underrunBaseline.set(track.underrunCount)
             } catch (_: Throwable) {
@@ -847,10 +962,15 @@ class AudioTrackEngine(
         var masterPeakHold = 0f
         var clipFlag = false
         var lastStatsPushNs = 0L
+        var lastMemoryPollNs = 0L
+        var cachedUsedMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(0)
+        var cachedMaxMb = (runtime.maxMemory() / (1024L * 1024L)).toInt().coerceAtLeast(1)
         var cpuLoadEma = 0f
         var lastObservedUnderruns = 0
+        var underrunsAtLastAdapt = 0
         var lastAutoGrowNs = 0L
-        var lastRouteCheckNs = 0L
+        var lastAutoAdaptNs = 0L
+        var consecutiveWriteFailures = 0
         var restartBackoffMs = 60L
         var dcPrevInL = 0f; var dcPrevOutL = 0f
         var dcPrevInR = 0f; var dcPrevOutR = 0f
@@ -1221,7 +1341,7 @@ class AudioTrackEngine(
                     } catch (_: Throwable) {
                         null
                     }
-                    actualBlockFrames = computeRenderBlockFrames(targetBufferFrames, lowLatencyMode)
+                    actualBlockFrames = computeRenderBlockFrames(targetBufferFrames, lowLatencyMode, targetBurstMultiplier)
                     if (outBuffer.size != actualBlockFrames * 2) {
                         outBuffer = FloatArray(actualBlockFrames * 2)
                         pcm16OutBuffer = ShortArray(actualBlockFrames * 2)
@@ -1230,10 +1350,12 @@ class AudioTrackEngine(
                     dcPrevInR = 0f; dcPrevOutR = 0f
                     if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
                         try {
+                            primeTrackBuffer(track, outBuffer, pcm16OutBuffer, activeIsPcm16)
                             track.play()
                             val base = track.underrunCount
                             underrunBaseline.set(base)
                             lastObservedUnderruns = 0
+                            underrunsAtLastAdapt = 0
                             restartBackoffMs = 60L
                         } catch (_: Throwable) {
                             try { track.release() } catch (_: Throwable) { }
@@ -1343,6 +1465,7 @@ class AudioTrackEngine(
                                 underrunBaseline.set(track.underrunCount)
                             } catch (_: Throwable) { }
                             lastObservedUnderruns = 0
+                            underrunsAtLastAdapt = 0
                         }
                         LockFreeCommandQueue.Type.PREVIEW_SAMPLE -> {
                             previewSampleRef.get()?.let { spawnSimpleVoice(it, 1.0f) }
@@ -1387,10 +1510,29 @@ class AudioTrackEngine(
                 val targetMasterGain = (chMaster?.volume ?: masterGain) * (if (chMaster?.muted == true) 0f else 1f)
                 val padsSnapshot = padSnapRef.get()
 
+                // Précalcul par bloc des gains/pans/filtres de chaque pad (zéro trig/polynôme par échantillon)
+                for (p in 0 until TOTAL_PADS) {
+                    val pan = padsSnapshot.pan[p]
+                    val pGain = padsSnapshot.volume[p] * VOICE_HEADROOM
+                    padTargetGainL[p] = pGain * FastDsp.panGainL(pan)
+                    padTargetGainR[p] = pGain * FastDsp.panGainR(pan)
+                    val cut = padsSnapshot.filterCutoffHz[p]
+                    if (cut < 17500f) {
+                        padTargetFilterBypass[p] = false
+                        val fNorm = cut.coerceIn(80f, maxPadCutoffHz) * piOverTwoSr
+                        padTargetFilterAlpha[p] = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
+                    } else {
+                        padTargetFilterBypass[p] = true
+                        padTargetFilterAlpha[p] = 0.72f
+                    }
+                }
+
                 var blockDrumsPeak = 0f
                 var blockBassPeak = 0f
                 var blockSynthPeak = 0f
                 var blockMasterPeak = 0f
+                var latestExactStep = 0.0
+                var updatedExactStep = false
 
                 for (i in 0 until actualBlockFrames) {
                     if (isPlaying) {
@@ -1400,8 +1542,8 @@ class AudioTrackEngine(
                             globalStep++
                             triggerSequencerStep(globalStep, samplesPerStep)
                         }
-                        val stepFrac = if (globalStep < 0L) 0.0 else (globalStep % pat.lengthSteps).toDouble() + (stepSampleAccum / samplesPerStep)
-                        exactStepBits.set(java.lang.Double.doubleToRawLongBits(stepFrac))
+                        latestExactStep = if (globalStep < 0L) 0.0 else (globalStep % pat.lengthSteps).toDouble() + (stepSampleAccum / samplesPerStep)
+                        updatedExactStep = true
                     }
 
                     for (si in 0 until MAX_SCHEDULED_HITS) {
@@ -1452,19 +1594,16 @@ class AudioTrackEngine(
                             }
                         }
 
-                        // Lissage dynamique volume/pan/filtre par voix
+                        // Lissage dynamique volume/pan/filtre par voix à partir des valeurs précalculées du bloc
                         if (!v.isMetronome && v.padIndex >= 0) {
-                            val pan = padsSnapshot.pan[v.padIndex]
-                            val pGain = v.velocity * padsSnapshot.volume[v.padIndex] * VOICE_HEADROOM
-                            v.targetGainL = pGain * FastDsp.panGainL(pan)
-                            v.targetGainR = pGain * FastDsp.panGainR(pan)
+                            val pIdx = v.padIndex
+                            v.targetGainL = v.velocity * padTargetGainL[pIdx]
+                            v.targetGainR = v.velocity * padTargetGainR[pIdx]
                             v.gainL += (v.targetGainL - v.gainL) * paramSmoothCoeff
                             v.gainR += (v.targetGainR - v.gainR) * paramSmoothCoeff
-                            val cut = padsSnapshot.filterCutoffHz[v.padIndex]
-                            if (cut < 17500f) {
+                            if (!padTargetFilterBypass[pIdx]) {
                                 v.filterBypass = false
-                                val fNorm = cut.coerceIn(80f, maxPadCutoffHz) * piOverTwoSr
-                                v.targetFilterAlpha = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
+                                v.targetFilterAlpha = padTargetFilterAlpha[pIdx]
                                 v.filterAlpha += (v.targetFilterAlpha - v.filterAlpha) * paramSmoothCoeff
                             } else {
                                 v.filterBypass = true
@@ -1486,17 +1625,17 @@ class AudioTrackEngine(
                             val a = v.filterAlpha
                             val r = v.filterRes
                             val hp1 = s - v.filterLp - r * v.filterBp
-                            v.filterBp += a * hp1
-                            v.filterLp += a * v.filterBp
+                            v.filterBp = (v.filterBp + a * hp1).coerceIn(-3f, 3f)
+                            v.filterLp = (v.filterLp + a * v.filterBp).coerceIn(-3f, 3f)
                             val hp2 = s - v.filterLp - r * v.filterBp
-                            v.filterBp += a * hp2
-                            v.filterLp += a * v.filterBp
+                            v.filterBp = (v.filterBp + a * hp2).coerceIn(-3f, 3f)
+                            v.filterLp = (v.filterLp + a * v.filterBp).coerceIn(-3f, 3f)
                             if (!v.filterLp.isFinite() || !v.filterBp.isFinite()) {
                                 v.filterLp = 0f
                                 v.filterBp = 0f
                                 s = 0f
                             } else {
-                                s = v.filterLp.coerceIn(-4f, 4f)
+                                s = v.filterLp
                             }
                         }
 
@@ -1764,6 +1903,11 @@ class AudioTrackEngine(
                     outBuffer[base + 1] = outR
                 }
 
+                // Une seule barrière atomique par bloc au lieu de 48 000/s
+                if (updatedExactStep) {
+                    exactStepBits.set(java.lang.Double.doubleToRawLongBits(latestExactStep))
+                }
+
                 var activeVoicesCount = synthDsp.activeVoiceCount()
                 if (bassDsp.isActive) activeVoicesCount++
                 for (vi in 0 until MAX_VOICES) {
@@ -1819,68 +1963,104 @@ class AudioTrackEngine(
                     offset += written
                 }
                 if (writeFailed) {
+                    consecutiveWriteFailures++
+                    if (autoAdaptEnabled && !activeIsPcm16 && consecutiveWriteFailures >= 2) {
+                        forcePcm16 = true
+                        consecutiveWriteFailures = 0
+                        val reason = "Erreurs d'écriture Float32 : bascule auto en PCM 16 bits"
+                        lastAdaptationReason = reason
+                        autoAdaptCounter.incrementAndGet()
+                        AppErrorLog.warn("Audio", reason)
+                    }
                     restartRequested = true
                     try { Thread.sleep(30L) } catch (_: InterruptedException) { }
                     continue
+                } else {
+                    consecutiveWriteFailures = 0
                 }
 
                 val nowNs = System.nanoTime()
                 if (nowNs - lastStatsPushNs >= STATS_INTERVAL_NS) {
                     lastStatsPushNs = nowNs
-
-                    // Détection périodique de la route de sortie (Casque / Bluetooth / USB / Haut-parleur)
-                    if (nowNs - lastRouteCheckNs >= ROUTE_CHECK_INTERVAL_NS) {
-                        lastRouteCheckNs = nowNs
-                        val detectedRoute = DeviceAudioProfiler.detectOutputRoute(audioManager)
-                        if (detectedRoute != currentRoute) {
-                            currentRoute = detectedRoute
-                            if (autoAdaptEnabled && detectedRoute == AudioOutputRoute.BLUETOOTH &&
-                                (lowLatencyMode || targetBurstMultiplier < 8)
-                            ) {
-                                lowLatencyMode = false
-                                targetBurstMultiplier = maxOf(targetBurstMultiplier, 8)
-                                lastAdaptationReason = "Bluetooth connecté : tampon sécurisé (8×)"
-                                autoAdaptCounter.incrementAndGet()
-                                restartRequested = true
-                            }
-                        }
-                    }
+                    // Route mise à jour par AudioDeviceCallback (zéro Binder IPC sur le thread audio)
+                    currentRoute = outputRouteRef.get()
 
                     val rawUnderruns = try { activeTrack.underrunCount } catch (_: Throwable) { 0 }
                     val underruns = (rawUnderruns - underrunBaseline.get()).coerceAtLeast(0)
                     if (underruns < lastObservedUnderruns) {
                         lastObservedUnderruns = underruns
+                        underrunsAtLastAdapt = underruns
                     }
                     var framesCount = try { activeTrack.bufferSizeInFrames } catch (_: Throwable) { actualBlockFrames }
                     if (framesCount < 1) framesCount = actualBlockFrames
 
-                    // Agrandissement automatique du tampon + repli auto vers Stable si xruns répétés
-                    if (underruns > lastObservedUnderruns && (nowNs - lastAutoGrowNs) > AUTO_GROW_COOLDOWN_NS) {
+                    // Agrandissement automatique du tampon + escalade Stable (6->8->10->12x) + repli PCM 16 si nécessaire
+                    if (underruns > lastObservedUnderruns) {
                         lastObservedUnderruns = underruns
-                        val maxFrames = maxOf(nativeBurstFrames * 24, 16384)
-                        val capFrames = try { activeTrack.bufferCapacityInFrames } catch (_: Throwable) { maxFrames }
-                        val ceiling = minOf(maxFrames, capFrames.coerceAtLeast(framesCount))
-                        if (framesCount < ceiling) {
-                            val grown = minOf(framesCount + nativeBurstFrames * 2, ceiling)
-                            val applied = try { activeTrack.setBufferSizeInFrames(grown) } catch (_: Throwable) { -1 }
-                            if (applied > framesCount) {
-                                framesCount = applied
-                                autoGrowCounter.incrementAndGet()
-                                lastAutoGrowNs = nowNs
+                        var grownNow = false
+                        if ((nowNs - lastAutoGrowNs) > AUTO_GROW_COOLDOWN_NS) {
+                            val maxFrames = maxOf(nativeBurstFrames * 24, 16384)
+                            val capFrames = try { activeTrack.bufferCapacityInFrames } catch (_: Throwable) { maxFrames }
+                            val ceiling = minOf(maxFrames, capFrames.coerceAtLeast(framesCount))
+                            if (framesCount < ceiling) {
+                                val grown = minOf(framesCount + nativeBurstFrames * 2, ceiling)
+                                val applied = try { activeTrack.setBufferSizeInFrames(grown) } catch (_: Throwable) { -1 }
+                                if (applied > framesCount) {
+                                    framesCount = applied
+                                    autoGrowCounter.incrementAndGet()
+                                    lastAutoGrowNs = nowNs
+                                    grownNow = true
+                                }
                             }
                         }
-                        if (autoAdaptEnabled && underruns >= 4 && lowLatencyMode) {
-                            lowLatencyMode = false
-                            targetBurstMultiplier = maxOf(targetBurstMultiplier, 8)
-                            lastAdaptationReason = "Coupures répétées : passage auto en mode Stable"
-                            autoAdaptCounter.incrementAndGet()
-                            restartRequested = true
+
+                        if (autoAdaptEnabled && (nowNs - lastAutoAdaptNs) > AUTO_ADAPT_COOLDOWN_NS) {
+                            val deltaSinceAdapt = underruns - underrunsAtLastAdapt
+                            when {
+                                lowLatencyMode && (underruns >= 4 || (!grownNow && deltaSinceAdapt >= 2)) -> {
+                                    lowLatencyMode = false
+                                    targetBurstMultiplier = maxOf(targetBurstMultiplier, 8)
+                                    val reason = "Coupures répétées : passage auto en mode Stable (8×)"
+                                    lastAdaptationReason = reason
+                                    autoAdaptCounter.incrementAndGet()
+                                    lastAutoAdaptNs = nowNs
+                                    underrunsAtLastAdapt = underruns
+                                    AppErrorLog.warn("Audio", reason)
+                                    restartRequested = true
+                                }
+                                !grownNow && targetBurstMultiplier < 12 && deltaSinceAdapt >= 2 -> {
+                                    val nextMult = (targetBurstMultiplier + 2).coerceAtMost(12)
+                                    targetBurstMultiplier = nextMult
+                                    val reason = "Tampon saturé : élargissement auto (${nextMult}×)"
+                                    lastAdaptationReason = reason
+                                    autoAdaptCounter.incrementAndGet()
+                                    lastAutoAdaptNs = nowNs
+                                    underrunsAtLastAdapt = underruns
+                                    AppErrorLog.warn("Audio", reason)
+                                    restartRequested = true
+                                }
+                                !grownNow && !activeIsPcm16 && targetBurstMultiplier >= 12 && deltaSinceAdapt >= 4 -> {
+                                    forcePcm16 = true
+                                    val reason = "Coupures persistantes en Float32 : bascule auto en PCM 16 bits"
+                                    lastAdaptationReason = reason
+                                    autoAdaptCounter.incrementAndGet()
+                                    lastAutoAdaptNs = nowNs
+                                    underrunsAtLastAdapt = underruns
+                                    AppErrorLog.warn("Audio", reason)
+                                    restartRequested = true
+                                }
+                            }
                         }
                     }
 
                     val estLatency = (framesCount.toFloat() / currentSampleRate.toFloat()) * 1000f
-                    val usedMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(0)
-                    val maxMb = (runtime.maxMemory() / (1024L * 1024L)).toInt().coerceAtLeast(1)
+                    if (nowNs - lastMemoryPollNs >= MEMORY_POLL_INTERVAL_NS) {
+                        lastMemoryPollNs = nowNs
+                        cachedUsedMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(0)
+                        cachedMaxMb = (runtime.maxMemory() / (1024L * 1024L)).toInt().coerceAtLeast(1)
+                    }
+                    val usedMb = cachedUsedMb
+                    val maxMb = cachedMaxMb
 
                     _stats.value = AudioEngineStats(
                         isRunning = true,
@@ -1933,9 +2113,10 @@ class AudioTrackEngine(
         private const val BYTES_PER_STEREO_FLOAT_FRAME = 8
         private const val BYTES_PER_STEREO_PCM16_FRAME = 4
         private const val VOICE_HEADROOM = 0.5f // -6 dB par voix
-        private const val STATS_INTERVAL_NS = 50_000_000L // ~20 Hz (suffisant pour les vumètres, fluide)
+        private const val STATS_INTERVAL_NS = 66_000_000L // ~15 Hz (fluide pour les vumètres, léger pour l'UI)
+        private const val MEMORY_POLL_INTERVAL_NS = 500_000_000L // 2 Hz pour les stats RAM
         private const val AUTO_GROW_COOLDOWN_NS = 800_000_000L
-        private const val ROUTE_CHECK_INTERVAL_NS = 2_000_000_000L
+        private const val AUTO_ADAPT_COOLDOWN_NS = 3_000_000_000L
         private const val FOCUS_RETRY_COOLDOWN_NS = 2_000_000_000L
         private const val MAX_ZERO_WRITE_RETRIES = 25
         private val EMPTY_SAMPLES = FloatArray(1)

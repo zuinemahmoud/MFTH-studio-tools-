@@ -421,5 +421,60 @@ class AudioUrgentFixTest {
         assertTrue("Expected elapsedMs > 0", bench.elapsedMs > 0f)
         assertEquals(48000, bench.sampleRate)
     }
+
+    @Test
+    fun stutter_capturesCleanInputAfterDelayWithoutStaleBufferReads() {
+        val sr = 48000
+        val fx = BusFxChainProcessor(sr, maxSlots = 1)
+        // Pollute delay buffer with loud impulse via DELAY
+        val delaySlot = listOf(FxSlot(id = "s1", type = FxType.DELAY, mix = 1f, p1 = 0.5f, p2 = 0.8f, bypass = false))
+        repeat(4000) {
+            fx.processStereo(0.9f, -0.9f, delaySlot, bpm = 120, sidechainEnv = 0f)
+        }
+        // Switch to STUTTER with silent input -> must output silence, never stale delay buffer data
+        val stutterSlot = listOf(FxSlot(id = "s1", type = FxType.STUTTER, mix = 1f, p1 = 0.8f, p2 = 0.5f, bypass = false))
+        val loopLen = (sr * 60f / 120f * 0.125f).toInt() // 3000 samples
+        var maxSilentLeak = 0f
+        repeat(loopLen * 2 + 200) {
+            fx.processStereo(0f, 0f, stutterSlot, bpm = 120, sidechainEnv = 0f)
+            assertTrue("Stutter L non-finite", fx.outL.isFinite())
+            assertTrue("Stutter R non-finite", fx.outR.isFinite())
+            maxSilentLeak = maxOf(maxSilentLeak, abs(fx.outL), abs(fx.outR))
+        }
+        assertEquals("Stutter leaked stale delay buffer audio!", 0f, maxSilentLeak, 1e-6f)
+
+        // Bypass resets capture; re-enable with constant tone 0.25f must capture and repeat 0.25f
+        val bypassed = listOf(FxSlot(id = "s1", type = FxType.STUTTER, mix = 1f, p1 = 0.8f, p2 = 0.5f, bypass = true))
+        fx.processStereo(0f, 0f, bypassed, bpm = 120, sidechainEnv = 0f)
+        repeat(loopLen) {
+            fx.processStereo(0.25f, -0.25f, stutterSlot, bpm = 120, sidechainEnv = 0f)
+        }
+        // During loop playback with 0f input, output must match captured 0.25f / -0.25f
+        repeat(500) {
+            fx.processStereo(0f, 0f, stutterSlot, bpm = 120, sidechainEnv = 0f)
+            assertEquals(0.25f, fx.outL, 1e-4f)
+            assertEquals(-0.25f, fx.outR, 1e-4f)
+        }
+    }
+
+    @Test
+    fun eq3_remainsFiniteAndBoundedAt22050HzAnd48000Hz() {
+        for (sr in listOf(22050, 48000)) {
+            val fx = BusFxChainProcessor(sr, maxSlots = 1)
+            val eqSlot = listOf(FxSlot(id = "eq", type = FxType.EQ3, mix = 1f, p1 = 1f, p2 = 1f, bypass = false))
+            var phase = 0f
+            val inc = 1000f / sr
+            for (i in 0 until sr / 4) {
+                phase += inc
+                if (phase >= 1f) phase -= 1f
+                val sig = FastDsp.fastSin01(phase) * 0.8f
+                fx.processStereo(sig, -sig, eqSlot, bpm = 120, sidechainEnv = 0f)
+                assertTrue("EQ3 L non-finite at sr=$sr i=$i", fx.outL.isFinite())
+                assertTrue("EQ3 R non-finite at sr=$sr i=$i", fx.outR.isFinite())
+                assertTrue("EQ3 L runaway at sr=$sr: ${fx.outL}", abs(fx.outL) < 3f)
+                assertTrue("EQ3 R runaway at sr=$sr: ${fx.outR}", abs(fx.outR) < 3f)
+            }
+        }
+    }
 }
 

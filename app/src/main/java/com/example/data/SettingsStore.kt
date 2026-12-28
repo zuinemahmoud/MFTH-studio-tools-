@@ -308,10 +308,6 @@ class SettingsStore(private val context: Context) {
         context.pulseForgeDataStore.edit { it[Keys.AI_LOCKED_TRACKS] = raw.trim() }
     }
 
-    suspend fun setAiLockedTracks(raw: String) {
-        context.pulseForgeDataStore.edit { it[Keys.AI_LOCKED_TRACKS] = raw.trim() }
-    }
-
     suspend fun applyPortableProfile(profile: PortableProfile) {
         context.pulseForgeDataStore.edit {
             it[Keys.THEME_ID] = ThemeCatalog.byId(profile.themeId).id
