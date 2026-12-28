@@ -6,10 +6,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.PulseForgeApp
 import com.example.ai.AiActionValidator
+import com.example.ai.AiApiProfile
+import com.example.ai.AiApiProfileCodec
 import com.example.ai.AiControlMode
 import com.example.ai.AiEngine
 import com.example.ai.AiAuthType
 import com.example.ai.AiFallbackNode
+import com.example.ai.AiFallbackStrategy
 import com.example.ai.AiHistoryItem
 import com.example.ai.AiPlanResult
 import com.example.ai.AiProviderConfig
@@ -18,6 +21,7 @@ import com.example.ai.AiQuickAction
 import com.example.ai.AiQuickActionsCatalog
 import com.example.ai.ApiKeyVault
 import com.example.ai.CatalogModelFile
+import com.example.ai.CloudAiEngine
 import com.example.ai.CloudConnectionTestResult
 import com.example.ai.CloudEndpointPreset
 import com.example.ai.CloudModelDiscovery
@@ -41,17 +45,24 @@ import com.example.ai.MicroLlmComposer
 import com.example.ai.MicroScoreMode
 import com.example.ai.ModelTransferProgress
 import com.example.ai.StudioAiContext
+import com.example.ai.TrackAiLock
 import com.example.audio.AudioEngine
 import com.example.audio.AudioEngineStats
 import com.example.audio.DeviceAudioProfiler
 import com.example.audio.RecommendedAudioProfile
 import com.example.composer.StyleTemplate
 import com.example.composer.StyleTemplates
+import com.example.core.AppErrorLog
+import com.example.core.AppLogEntry
 import com.example.core.params.ParameterRegistry
+import com.example.data.PortableProfileCodec
 import com.example.data.ProjectRepository
 import com.example.data.ProjectSummary
 import com.example.data.SettingsStore
 import com.example.data.StudioSettings
+import com.example.ui.theme.ThemeCatalog
+import com.example.wiki.StudioWikiCatalog
+import com.example.wiki.WikiAnswer
 import com.example.export.ExportScope
 import com.example.export.ExportStem
 import com.example.export.MidiFileCodec
@@ -105,7 +116,9 @@ import com.example.sequencer.PatternData
 import com.example.sequencer.ProjectState
 import com.example.sequencer.QuantizeAmount
 import com.example.sequencer.SequencerMath
+import com.example.sequencer.ArrangementPreset
 import com.example.sequencer.SongEntry
+import com.example.sequencer.SongTimelinePlanner
 import com.example.sequencer.StepData
 import com.example.sequencer.TimeSignature
 import com.example.sequencer.TrackData
@@ -222,6 +235,19 @@ data class StudioUiState(
     val waveformPreviews: Map<String, List<Float>> = emptyMap(),
     val recommendedAudioProfile: RecommendedAudioProfile? = null,
     val isAnalyzingAudio: Boolean = false,
+    val themeId: String = "studio_neon",
+    val textScaleFactor: Float = 1.0f,
+    val lowPowerMode: Boolean = false,
+    val aiApiProfiles: List<AiApiProfile> = emptyList(),
+    val activeAiProfileId: String = "",
+    val localPortHits: List<LanAiEngine.LocalPortHit> = emptyList(),
+    val isScanningLocalPorts: Boolean = false,
+    val showWikiSheet: Boolean = false,
+    val showAboutDialog: Boolean = false,
+    val isWikiAiBusy: Boolean = false,
+    val wikiAnswer: WikiAnswer? = null,
+    val showSplashOverlay: Boolean = true,
+    val aiLockedTracks: Set<TrackAiLock> = emptySet(),
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -247,6 +273,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val micDurationSec: StateFlow<Float> = micRecorder.durationSec
     val localRuntimeState: StateFlow<LocalRuntimeState> = localLlmEngine.runtimeState
     val geminiStreamingPreview: StateFlow<String> = firebaseGeminiEngine.streamingPreview
+    val cloudStreamingPreview: StateFlow<String> =
+        (aiEngine as? CloudAiEngine)?.streamingPreview ?: MutableStateFlow("")
+    val appLogs: StateFlow<List<AppLogEntry>> = AppErrorLog.entries
     val midiState: StateFlow<MidiControllerState> = midiController.state
 
     private val _uiState = MutableStateFlow(StudioUiState())
@@ -299,6 +328,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val hfMask = runCatching { apiKeyVault.maskedPreview(HF_TOKEN_KEY) }.getOrNull()
                     val mode = AiControlMode.fromId(s.aiControlModeId)
                     val chain = FallbackChainCodec.decode(s.aiFallbackChainJson)
+                    val profiles = AiApiProfileCodec.decode(s.aiApiProfilesJson)
                     _uiState.update {
                         it.copy(
                             settings = s,
@@ -307,6 +337,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             aiControlMode = mode,
                             aiAutoApplyQuickActions = mode == AiControlMode.AUTOMATIC,
                             fallbackChain = chain,
+                            themeId = ThemeCatalog.byId(s.themeId).id,
+                            textScaleFactor = s.textScaleFactor,
+                            lowPowerMode = s.lowPowerMode,
+                            aiApiProfiles = profiles,
+                            activeAiProfileId = s.activeAiProfileId,
+                            aiLockedTracks = TrackAiLock.parseSet(s.aiLockedTracks),
                         )
                     }
                 }
@@ -1040,16 +1076,57 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         commitProjectChange("Répétitions morceau") { p ->
             p.copy(
                 songChain = p.songChain.map {
-                    if (it.id == entryId) it.copy(repeats = if (it.repeats >= 4) 1 else it.repeats + 1) else it
+                    if (it.id == entryId) it.copy(repeats = SongTimelinePlanner.cycleRepeats(it.repeats)) else it
                 },
             )
         }
+    }
+
+    fun moveSongEntry(fromIndex: Int, toIndex: Int) {
+        commitProjectChange("Réorganiser arrangement") { p ->
+            val moved = SongTimelinePlanner.moveEntry(p.songChain, fromIndex, toIndex)
+            p.copy(songChain = moved)
+        }
+    }
+
+    fun duplicateSongEntry(entryId: String) {
+        commitProjectChange("Dupliquer section") { p ->
+            val duplicated = SongTimelinePlanner.duplicateEntry(p.songChain, entryId)
+            p.copy(songChain = duplicated)
+        }
+    }
+
+    fun applyArrangementPreset(preset: ArrangementPreset) {
+        val current = _uiState.value.project
+        if (current.patterns.isEmpty()) return
+        val generated = SongTimelinePlanner.buildPresetArrangement(
+            preset = preset,
+            patterns = current.patterns,
+            activePatternId = current.activePatternId,
+        )
+        if (generated.isEmpty()) return
+        commitProjectChange("Structure : ${preset.label}") { p ->
+            p.copy(songChain = generated, songMode = true)
+        }
+        val bars = SongTimelinePlanner.totalBars(generated)
+        _messages.tryEmit("Structure appliquée (${bars} mes.) — Mode Morceau activé.")
     }
 
     fun clearSongChain() {
         commitProjectChange("Chaîne Morceau vidée") { p ->
             p.copy(songChain = emptyList(), songMode = false)
         }
+    }
+
+    fun toggleTrackAiLock(lock: TrackAiLock) {
+        val current = _uiState.value.aiLockedTracks
+        val next = if (lock in current) current - lock else current + lock
+        _uiState.update { it.copy(aiLockedTracks = next) }
+        viewModelScope.launch {
+            settingsStore.setAiLockedTracks(TrackAiLock.encodeSet(next))
+        }
+        val stateLabel = if (lock in next) "verrouillée en Manuel (protégée de l'IA)" else "déverrouillée en Auto"
+        _messages.tryEmit("${lock.label} $stateLabel.")
     }
 
     // ---- Projets ----
@@ -1225,10 +1302,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { settingsStore.setOnboardingDismissed(true) }
     }
 
+    fun onAppForeground() {
+        runCatching { audioEngine.resumeForLifecycle() }
+    }
+
     fun onAppBackground() {
         // Sauvegarde immédiate lors du passage en arrière-plan
         viewModelScope.launch(Dispatchers.IO) {
-            repository.saveProject(_uiState.value.project)
+            runCatching { repository.saveProject(_uiState.value.project) }
+                .onFailure { AppErrorLog.warn("Persistance", "Échec sauvegarde arrière-plan", it.message.orEmpty()) }
+        }
+    }
+
+    fun onAppStop(isChangingConfigurations: Boolean) {
+        onAppBackground()
+        if (!isChangingConfigurations) {
+            if (micRecorder.isRecording.value) {
+                runCatching { micRecorder.stopAndGetPcm() }
+                _messages.tryEmit("Enregistrement micro arrêté suite à la mise en arrière-plan.")
+            }
+            if (_isPlayingFlow.value) {
+                _isPlayingFlow.value = false
+            }
+            runCatching { audioEngine.pauseForLifecycle() }
+                .onFailure { AppErrorLog.warn("Audio", "Pause cycle de vie", it.message.orEmpty()) }
         }
     }
 
@@ -1810,6 +1907,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             maxTokens = s.aiMaxTokens,
             useJsonResponseFormat = s.aiUseJsonFormat,
             fallbackChain = chain,
+            systemPromptOverride = s.aiSystemPromptOverride,
+            streamingEnabled = s.aiStreamingEnabled,
+            fallbackStrategy = AiFallbackStrategy.fromId(s.aiFallbackStrategyId),
         )
     }
 
@@ -2425,12 +2525,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val promptLabel = state.pendingAiPrompt
-        val hadKitChange = plan.actions.any { it is com.example.ai.AiAction.SetKit }
-        val newKit = plan.actions.filterIsInstance<com.example.ai.AiAction.SetKit>().lastOrNull()?.kit
-        val libraryAssignments = plan.actions.filterIsInstance<com.example.ai.AiAction.AssignLibrarySample>()
+        val (allowedActions, skippedCount) = AiActionValidator.filterByLockedTracks(plan.actions, state.aiLockedTracks)
+        if (allowedActions.isEmpty()) {
+            val item = AiHistoryItem(
+                id = UUID.randomUUID().toString(),
+                prompt = promptLabel,
+                summary = "Aucune action appliquée : piste(s) verrouillée(s) en Manuel.",
+                actionCount = 0,
+                sourceLabel = plan.sourceLabel,
+                usedFallback = plan.usedFallback,
+                applied = false,
+            )
+            _uiState.update {
+                it.copy(
+                    pendingAiPlan = null,
+                    pendingAiPrompt = "",
+                    aiHistory = listOf(item) + it.aiHistory.take(29),
+                )
+            }
+            _messages.tryEmit("Toutes les actions ($skippedCount) concernent une piste verrouillée en Manuel.")
+            return
+        }
+
+        val hadKitChange = allowedActions.any { it is com.example.ai.AiAction.SetKit }
+        val newKit = allowedActions.filterIsInstance<com.example.ai.AiAction.SetKit>().lastOrNull()?.kit
+        val libraryAssignments = allowedActions.filterIsInstance<com.example.ai.AiAction.AssignLibrarySample>()
 
         commitProjectChange("IA : ${promptLabel.take(28)}") { proj ->
-            AiActionValidator.applyActions(proj, plan.actions)
+            AiActionValidator.applyActions(proj, allowedActions)
         }
         if (hadKitChange && newKit != null) {
             viewModelScope.launch(Dispatchers.Default) {
@@ -2461,8 +2583,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val item = AiHistoryItem(
             id = UUID.randomUUID().toString(),
             prompt = promptLabel,
-            summary = plan.summary,
-            actionCount = plan.actions.size,
+            summary = if (skippedCount > 0) "${plan.summary} ($skippedCount ignorée(s) · Manuel)" else plan.summary,
+            actionCount = allowedActions.size,
             sourceLabel = plan.sourceLabel,
             usedFallback = plan.usedFallback,
             applied = true,
@@ -2471,11 +2593,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 pendingAiPlan = null,
                 pendingAiPrompt = "",
-                lastAppliedAiPlan = plan,
+                lastAppliedAiPlan = plan.copy(actions = allowedActions),
                 aiHistory = listOf(item) + it.aiHistory.take(29),
             )
         }
-        _messages.tryEmit("${plan.actions.size} action(s) IA appliquée(s) (Annuler disponible).")
+        val lockNote = if (skippedCount > 0) " · $skippedCount ignorée(s) (verrou Manuel)" else ""
+        _messages.tryEmit("${allowedActions.size} action(s) IA appliquée(s)$lockNote (Annuler disponible).")
     }
 
     fun dismissPendingAiPlan() {
@@ -2904,6 +3027,84 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun exportAllStemsZip(
+        uri: Uri,
+        bitDepth: WavBitDepth,
+        scope: ExportScope,
+        repeatCount: Int,
+    ) {
+        val snapshot = _uiState.value.project
+        _uiState.update { it.copy(isExporting = true, exportProgress = 0f, lastExportSummary = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val customPadSamples = audioEngine.getCustomPadSamplesSnapshot()
+                app.contentResolver.openOutputStream(uri)?.use { out ->
+                    WavEncoder.renderStemsZip(
+                        project = snapshot,
+                        output = out,
+                        baseName = snapshot.name,
+                        sampleRate = audioEngine.currentSampleRate,
+                        bitDepth = bitDepth,
+                        scope = scope,
+                        repeatCount = repeatCount,
+                        customPadSamples = customPadSamples,
+                        onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p) } },
+                    )
+                } ?: error("Impossible d'ouvrir l'archive ZIP de destination.")
+            }.onSuccess { (bytesTotal, durationSec) ->
+                val kb = (bytesTotal / 1024L).coerceAtLeast(1L)
+                val durStr = String.format(java.util.Locale.FRANCE, "%.1f s", durationSec)
+                val summary = "4 stems WAV exportés en ZIP (${bitDepth.bits}-bit) : $durStr, $kb Ko non compressé."
+                _uiState.update { it.copy(isExporting = false, exportProgress = 1f, lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                val msg = "Échec export stems ZIP : ${err.localizedMessage ?: "erreur d'écriture"}"
+                AppErrorLog.error("export", msg, err)
+                _uiState.update { it.copy(isExporting = false, lastExportSummary = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun exportAllStemsZip(
+        uri: Uri,
+        bitDepth: WavBitDepth,
+        scope: ExportScope,
+        repeatCount: Int,
+    ) {
+        val snapshot = _uiState.value.project
+        _uiState.update { it.copy(isExporting = true, exportProgress = 0f, lastExportSummary = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val customPadSamples = audioEngine.getCustomPadSamplesSnapshot()
+                app.contentResolver.openOutputStream(uri)?.use { out ->
+                    WavEncoder.renderStemsZip(
+                        project = snapshot,
+                        output = out,
+                        baseName = snapshot.name,
+                        sampleRate = audioEngine.currentSampleRate,
+                        bitDepth = bitDepth,
+                        scope = scope,
+                        repeatCount = repeatCount,
+                        customPadSamples = customPadSamples,
+                        onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p) } },
+                    )
+                } ?: error("Impossible d'ouvrir l'archive ZIP de destination.")
+            }.onSuccess { (bytesTotal, durationSec) ->
+                val kb = (bytesTotal / 1024L).coerceAtLeast(1L)
+                val durStr = String.format(java.util.Locale.FRANCE, "%.1f s", durationSec)
+                val summary = "4 stems WAV exportés en ZIP (${bitDepth.bits}-bit) : $durStr, $kb Ko non compressé."
+                _uiState.update { it.copy(isExporting = false, exportProgress = 1f, lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                val msg = "Échec export stems ZIP : ${err.localizedMessage ?: "erreur d'écriture"}"
+                AppErrorLog.error("export", msg, err)
+                _uiState.update { it.copy(isExporting = false, lastExportSummary = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
     fun exportProjectToMidi(uri: Uri) {
         val snapshot = _uiState.value.project
         _uiState.update { it.copy(isExporting = true, exportProgress = 0.2f) }
@@ -3023,6 +3224,248 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _messages.tryEmit("Échec import JSON : ${err.localizedMessage ?: "fichier invalide"}")
             }
         }
+    }
+
+    // ---- Consolidation Phase 3, 6 & 7 : Thèmes, Profils IA, Scan Local, Profil Portable, Journal & Wiki ----
+
+    fun dismissSplashOverlay() {
+        _uiState.update { it.copy(showSplashOverlay = false) }
+    }
+
+    fun setShowWikiSheet(show: Boolean) {
+        _uiState.update { it.copy(showWikiSheet = show, speedDialOpen = false) }
+    }
+
+    fun setShowAboutDialog(show: Boolean) {
+        _uiState.update { it.copy(showAboutDialog = show, speedDialOpen = false) }
+    }
+
+    fun setThemeId(themeId: String) {
+        val valid = ThemeCatalog.byId(themeId)
+        viewModelScope.launch { settingsStore.setThemeId(valid.id) }
+        _uiState.update { it.copy(themeId = valid.id) }
+        _messages.tryEmit("Thème actif : ${valid.displayName}")
+    }
+
+    fun setTextScaleFactor(scale: Float) {
+        val clamped = scale.coerceIn(0.9f, 1.25f)
+        viewModelScope.launch { settingsStore.setTextScaleFactor(clamped) }
+        _uiState.update { it.copy(textScaleFactor = clamped) }
+    }
+
+    fun setLowPowerMode(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setLowPowerMode(enabled) }
+        _uiState.update { it.copy(lowPowerMode = enabled) }
+        _messages.tryEmit(if (enabled) "Mode Éco batterie activé (effets réduits)." else "Mode visuel complet activé.")
+    }
+
+    fun setAiSystemPromptOverride(prompt: String) {
+        viewModelScope.launch { settingsStore.setAiSystemPromptOverride(prompt) }
+        _messages.tryEmit("Instructions IA personnalisées enregistrées.")
+    }
+
+    fun setAiStreamingEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAiStreamingEnabled(enabled) }
+    }
+
+    fun setAiFallbackStrategy(strategy: AiFallbackStrategy) {
+        viewModelScope.launch { settingsStore.setAiFallbackStrategy(strategy) }
+        _messages.tryEmit("Stratégie fallback : ${strategy.label}")
+    }
+
+    fun clearAiHistory() {
+        _uiState.update { it.copy(aiHistory = emptyList(), lastAppliedAiPlan = null) }
+        _messages.tryEmit("Historique IA effacé.")
+    }
+
+    fun saveAiApiProfile(
+        name: String,
+        provider: AiProviderType,
+        endpointUrl: String,
+        modelId: String,
+        authType: AiAuthType,
+        customHeadersJson: String,
+        temperature: Float,
+        maxTokens: Int,
+        useJsonFormat: Boolean,
+    ) {
+        val cleanName = name.trim().ifBlank { modelId.ifBlank { provider.label }.take(28) }
+        val profile = AiApiProfile(
+            id = UUID.randomUUID().toString(),
+            name = cleanName,
+            provider = provider,
+            endpointUrl = endpointUrl.trim(),
+            modelId = modelId.trim(),
+            authType = authType,
+            customHeadersJson = customHeadersJson.trim(),
+            temperature = temperature.coerceIn(0f, 1.5f),
+            maxTokens = maxTokens.coerceIn(128, 8192),
+            useJsonResponseFormat = useJsonFormat,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        val updated = listOf(profile) + _uiState.value.aiApiProfiles.filterNot {
+            it.name.equals(cleanName, ignoreCase = true)
+        }.take(19)
+        viewModelScope.launch {
+            settingsStore.setAiApiProfiles(updated, activeProfileId = profile.id)
+        }
+        _uiState.update { it.copy(aiApiProfiles = updated, activeAiProfileId = profile.id) }
+        _messages.tryEmit("Profil API « $cleanName » sauvegardé.")
+    }
+
+    fun applyAiApiProfile(profile: AiApiProfile) {
+        viewModelScope.launch {
+            val s = _uiState.value.settings
+            settingsStore.setAiConfig(profile.provider.id, profile.endpointUrl, profile.modelId, s.aiAutoFallback)
+            settingsStore.setAiAdvancedOptions(
+                authTypeId = profile.authType.id,
+                customHeadersJson = profile.customHeadersJson,
+                temperature = profile.temperature,
+                maxTokens = profile.maxTokens,
+                useJsonFormat = profile.useJsonResponseFormat,
+            )
+            settingsStore.setActiveAiProfileId(profile.id)
+        }
+        _uiState.update { it.copy(activeAiProfileId = profile.id) }
+        _messages.tryEmit("Profil « ${profile.name} » activé.")
+    }
+
+    fun deleteAiApiProfile(profileId: String) {
+        val updated = _uiState.value.aiApiProfiles.filterNot { it.id == profileId }
+        val nextActive = if (_uiState.value.activeAiProfileId == profileId) "" else _uiState.value.activeAiProfileId
+        viewModelScope.launch {
+            settingsStore.setAiApiProfiles(updated, activeProfileId = nextActive)
+        }
+        _uiState.update { it.copy(aiApiProfiles = updated, activeAiProfileId = nextActive) }
+        _messages.tryEmit("Profil API supprimé.")
+    }
+
+    fun scanLocalDevicePorts() {
+        if (_uiState.value.isScanningLocalPorts) return
+        _uiState.update { it.copy(isScanningLocalPorts = true) }
+        viewModelScope.launch {
+            val hits = LanAiEngine.scanLocalDevicePorts()
+            _uiState.update { it.copy(isScanningLocalPorts = false, localPortHits = hits) }
+            if (hits.isEmpty()) {
+                _messages.tryEmit("Aucun serveur LLM détecté sur 127.0.0.1 (ports 11434, 1234, 8080, 8000, 5000).")
+            } else {
+                val first = hits.first()
+                _messages.tryEmit("${hits.size} port(s) local(aux) détecté(s), ex. :${first.port} (${first.protocol.label}).")
+            }
+        }
+    }
+
+    fun askWikiQuestion(question: String, useAi: Boolean = true) {
+        val clean = question.trim()
+        if (clean.isEmpty()) {
+            _uiState.update { it.copy(wikiAnswer = StudioWikiCatalog.solveOfflineQuestion("")) }
+            return
+        }
+        val cfg = currentAiConfig()
+        val offlinePreview = StudioWikiCatalog.solveOfflineQuestion(clean)
+        if (!useAi || cfg.provider == AiProviderType.OFFLINE_ONLY) {
+            _uiState.update { it.copy(isWikiAiBusy = false, wikiAnswer = offlinePreview) }
+            return
+        }
+        val cloud = aiEngine as? CloudAiEngine
+        if (cloud == null) {
+            _uiState.update { it.copy(isWikiAiBusy = false, wikiAnswer = offlinePreview) }
+            return
+        }
+        _uiState.update { it.copy(isWikiAiBusy = true) }
+        viewModelScope.launch {
+            val res = cloud.askTextQuestion(
+                question = clean,
+                systemContext = StudioWikiCatalog.buildAiSystemContext(),
+                config = cfg,
+            )
+            res.onSuccess { (answerText, srcLabel) ->
+                _uiState.update {
+                    it.copy(
+                        isWikiAiBusy = false,
+                        wikiAnswer = WikiAnswer(
+                            text = answerText,
+                            relatedArticles = offlinePreview.relatedArticles,
+                            sourceLabel = "IA · $srcLabel",
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                AppErrorLog.warn("Wiki-IA", "Bascule vers Wiki hors ligne", err.message.orEmpty())
+                _uiState.update {
+                    it.copy(
+                        isWikiAiBusy = false,
+                        wikiAnswer = offlinePreview.copy(
+                            sourceLabel = "Wiki hors ligne (IA indisponible)",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportPortableProfile(uri: Uri) {
+        val s = _uiState.value.settings
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val profile = com.example.data.PortableProfile.fromSettings(s)
+                val json = PortableProfileCodec.encode(profile)
+                app.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    ?: error("Impossible d'écrire le fichier de profil.")
+                json.length
+            }.onSuccess { len ->
+                val msg = "Profil portable MFTH Studio exporté (${(len / 1024).coerceAtLeast(1)} Ko, sans aucune clé API)."
+                _uiState.update { it.copy(lastExportSummary = msg) }
+                _messages.tryEmit(msg)
+            }.onFailure { err ->
+                AppErrorLog.error("Profil", "Échec export profil portable", err)
+                _messages.tryEmit("Échec export profil : ${err.localizedMessage ?: "erreur"}")
+            }
+        }
+    }
+
+    fun importPortableProfile(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val raw = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: error("Impossible de lire le fichier de profil.")
+                PortableProfileCodec.decode(raw).getOrThrow()
+            }.onSuccess { profile ->
+                settingsStore.applyPortableProfile(profile)
+                audioEngine.applyAudioProfile(
+                    bufferFrames = profile.bufferFrames,
+                    lowLatency = profile.lowLatencyMode,
+                    burstMultiplier = profile.audioBurstMultiplier,
+                )
+                audioEngine.setAutoAdaptEnabled(profile.autoAudioAdapt)
+                val msg = "Profil portable importé (thème ${ThemeCatalog.byId(profile.themeId).displayName}, ${profile.aiProfiles.size} profil(s) IA)."
+                _uiState.update { it.copy(lastExportSummary = msg) }
+                _messages.tryEmit(msg)
+            }.onFailure { err ->
+                AppErrorLog.warn("Profil", "Échec import profil portable", err.message.orEmpty())
+                _messages.tryEmit("Échec import profil : ${err.localizedMessage ?: "format invalide"}")
+            }
+        }
+    }
+
+    fun exportErrorLogReport(uri: Uri, appVersion: String) {
+        val themeId = _uiState.value.themeId
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val report = AppErrorLog.exportReport(appVersion = appVersion, themeId = themeId)
+                app.contentResolver.openOutputStream(uri)?.use { it.write(report.toByteArray(Charsets.UTF_8)) }
+                    ?: error("Impossible d'écrire le journal.")
+            }.onSuccess {
+                _messages.tryEmit("Journal de diagnostic exporté (clés masquées).")
+            }.onFailure { err ->
+                _messages.tryEmit("Échec export journal : ${err.localizedMessage ?: "erreur"}")
+            }
+        }
+    }
+
+    fun clearErrorLog() {
+        AppErrorLog.clear()
+        _messages.tryEmit("Journal interne vidé.")
     }
 
     override fun onCleared() {

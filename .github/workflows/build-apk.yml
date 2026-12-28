@@ -89,20 +89,23 @@ jobs:
           SDK_LIST="$(sdkmanager --list)"
           CHANNEL_FLAG=""
           PLATFORM_PKG=""
-          for candidate in "platforms;android-37.0" "platforms;android-37"; do
-            if grep -Fq "$candidate" <<< "$SDK_LIST"; then
-              PLATFORM_PKG="$candidate"
-              break
+          for ch in "" "--channel=1" "--channel=2" "--channel=3"; do
+            if [ -n "$ch" ]; then
+              SDK_LIST="$(sdkmanager --list $ch)"
             fi
+            for candidate in "platforms;android-37.0" "platforms;android-37"; do
+              if grep -Fq "$candidate" <<< "$SDK_LIST"; then
+                PLATFORM_PKG="$candidate"
+                CHANNEL_FLAG="$ch"
+                break
+              fi
+            done
+            if [ -z "$PLATFORM_PKG" ]; then
+              PLATFORM_PKG="$(grep -Eo 'platforms;android-37[^[:space:]|]*' <<< "$SDK_LIST" | head -n 1 || true)"
+              [ -n "$PLATFORM_PKG" ] && CHANNEL_FLAG="$ch"
+            fi
+            [ -n "$PLATFORM_PKG" ] && break
           done
-          if [ -z "$PLATFORM_PKG" ]; then
-            PLATFORM_PKG="$(grep -Eo 'platforms;android-37[^[:space:]|]*' <<< "$SDK_LIST" | head -n 1 || true)"
-          fi
-          if [ -z "$PLATFORM_PKG" ]; then
-            SDK_LIST="$(sdkmanager --list --channel=1)"
-            CHANNEL_FLAG="--channel=1"
-            PLATFORM_PKG="$(grep -Eo 'platforms;android-37[^[:space:]|]*' <<< "$SDK_LIST" | head -n 1 || true)"
-          fi
           if [ -z "$PLATFORM_PKG" ]; then
             echo "Error: no Android 37 platform package found in sdkmanager."
             exit 1

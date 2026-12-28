@@ -297,6 +297,35 @@ class FirebaseGeminiAiEngine {
         }
     }
 
+    suspend fun askTextQuestion(
+        question: String,
+        systemContext: String,
+    ): Result<String> {
+        return try {
+            val textModel = Firebase.ai.generativeModel(
+                modelName = PRIMARY_MODEL,
+                systemInstruction = content { text(systemContext) },
+                generationConfig = generationConfig {
+                    maxOutputTokens = 600
+                    thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+                },
+            )
+            val response = withTimeout(PRIMARY_TIMEOUT_MS) {
+                textModel.generateContent(question)
+            }
+            val answer = response.text?.trim().orEmpty()
+            if (answer.isBlank()) {
+                Result.failure(IllegalStateException("Réponse vide de Gemini."))
+            } else {
+                Result.success(answer)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.localizedMessage?.take(180) ?: "Gemini Firebase indisponible."))
+        }
+    }
+
     private fun parseFxArray(root: JSONObject): List<AiAction> {
         val arr = root.optJSONArray("fx") ?: return emptyList()
         val out = mutableListOf<AiAction>()

@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -38,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -55,9 +58,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ProjectSummary
+import com.example.sequencer.ArrangementPreset
 import com.example.sequencer.DrumKitType
 import com.example.sequencer.PatternData
 import com.example.sequencer.ProjectState
+import com.example.sequencer.SongSectionType
+import com.example.sequencer.SongTimelinePlanner
 import com.example.ui.theme.PulseForgeTheme
 
 @Composable
@@ -78,6 +84,9 @@ fun PatternsScreen(
     onLoadProject: (String) -> Unit,
     onRenameCurrentProject: (String) -> Unit,
     onDeleteProject: (String) -> Unit,
+    onMoveSongEntry: (Int, Int) -> Unit = { _, _ -> },
+    onDuplicateSongEntry: (String) -> Unit = {},
+    onApplyArrangementPreset: (ArrangementPreset) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -189,26 +198,72 @@ fun PatternsScreen(
             }
         }
 
-        // Section Chaîne de morceau (Song mode)
+        // Section Timeline d'arrangement (Song mode — Phase 5)
         item {
             Spacer(modifier = Modifier.height(6.dp))
+            val sortedChain = remember(project.songChain) { project.songChain.sortedBy { it.orderIndex } }
+            val totalBars = remember(sortedChain) { SongTimelinePlanner.totalBars(sortedChain) }
+            val estSeconds = remember(sortedChain, project.patterns, project.bpm) {
+                SongTimelinePlanner.estimateDurationSeconds(sortedChain, project.patterns, project.bpm)
+            }
+            val estLabel = remember(estSeconds) {
+                val secs = estSeconds.toInt().coerceAtLeast(0)
+                val m = secs / 60
+                val s = secs % 60
+                String.format(java.util.Locale.FRANCE, "%d:%02d", m, s)
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = stringResource(R.string.patterns_song_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = tokens.accentSuccess,
-                )
-                if (project.songChain.isNotEmpty()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.patterns_song_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = tokens.accentSuccess,
+                    )
+                    if (sortedChain.isNotEmpty()) {
+                        Text(
+                            text = "$totalBars mesures · ≈ $estLabel (${project.bpm} BPM)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                        )
+                    }
+                }
+                if (sortedChain.isNotEmpty()) {
                     TextButton(onClick = onClearSongChain) {
                         Text(stringResource(R.string.patterns_song_clear), color = tokens.accentDanger)
                     }
                 }
             }
-            if (project.songChain.isEmpty()) {
+
+            // Structures prêtes à l'emploi (Intro / Couplet / Refrain / Break / Drop)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                ArrangementPreset.entries.forEach { preset ->
+                    val shortTitle = when (preset) {
+                        ArrangementPreset.RADIO_STRUCTURE -> "Structure Radio"
+                        ArrangementPreset.CLUB_DROP -> "Club Drop"
+                        ArrangementPreset.MINIMAL_LIVE -> "Live compact"
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = { onApplyArrangementPreset(preset) },
+                        label = { Text(shortTitle, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("arrangement_preset_${preset.id}"),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            if (sortedChain.isEmpty()) {
                 Surface(
                     color = tokens.surface,
                     shape = RoundedCornerShape(12.dp),
@@ -224,49 +279,148 @@ fun PatternsScreen(
                     )
                 }
             } else {
+                // Ruban proportionnel d'aperçu global de la timeline
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(tokens.surface)
+                        .padding(4.dp)
+                        .testTag("song_timeline_ribbon"),
+                ) {
+                    sortedChain.forEachIndexed { idx, entry ->
+                        val patName = project.patterns.firstOrNull { it.id == entry.patternId }?.name ?: "?"
+                        val secType = SongSectionType.inferFromPatternName(patName)
+                        val isPlayingEntry = project.songMode && idx == activeSongIndex
+                        val blockColor = when (secType) {
+                            SongSectionType.INTRO -> tokens.accentPrimary
+                            SongSectionType.VERSE -> tokens.accentSecondary
+                            SongSectionType.CHORUS -> tokens.accentSuccess
+                            SongSectionType.BREAK -> tokens.accentWarning
+                            SongSectionType.DROP -> tokens.accentDanger
+                            SongSectionType.OUTRO -> tokens.textMuted
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(entry.repeats.coerceIn(1, 16).toFloat())
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(blockColor.copy(alpha = if (isPlayingEntry) 0.9f else 0.42f))
+                                .clickable { onCycleSongRepeats(entry.id) },
+                        ) {
+                            Text(
+                                text = secType.shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isPlayingEntry) tokens.background else tokens.textPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Cartes détaillées défilables : réorganisation, duplication, répétitions ×1/2/4/8, retrait
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                 ) {
-                    project.songChain.forEachIndexed { idx, entry ->
+                    sortedChain.forEachIndexed { idx, entry ->
                         val patName = project.patterns.firstOrNull { it.id == entry.patternId }?.name ?: "?"
+                        val secType = SongSectionType.inferFromPatternName(patName)
                         val isPlayingEntry = project.songMode && idx == activeSongIndex
+                        val blockColor = when (secType) {
+                            SongSectionType.INTRO -> tokens.accentPrimary
+                            SongSectionType.VERSE -> tokens.accentSecondary
+                            SongSectionType.CHORUS -> tokens.accentSuccess
+                            SongSectionType.BREAK -> tokens.accentWarning
+                            SongSectionType.DROP -> tokens.accentDanger
+                            SongSectionType.OUTRO -> tokens.textMuted
+                        }
                         Surface(
-                            color = if (isPlayingEntry) tokens.accentSuccess.copy(alpha = 0.25f) else tokens.surfaceElevated,
-                            shape = RoundedCornerShape(10.dp),
+                            color = if (isPlayingEntry) blockColor.copy(alpha = 0.22f) else tokens.surfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.border(
                                 width = if (isPlayingEntry) 1.5.dp else 1.dp,
-                                color = if (isPlayingEntry) tokens.accentSuccess else tokens.borderBright,
-                                shape = RoundedCornerShape(10.dp),
+                                color = if (isPlayingEntry) blockColor else tokens.borderBright,
+                                shape = RoundedCornerShape(12.dp),
                             ),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.clickable { onCycleSongRepeats(entry.id) },
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
                                         text = "${idx + 1}. $patName",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (isPlayingEntry) tokens.accentSuccess else tokens.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isPlayingEntry) blockColor else tokens.textPrimary,
+                                        maxLines = 1,
                                     )
-                                    Text(
-                                        text = "×${entry.repeats} mes.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.textSecondary,
-                                    )
+                                    Surface(
+                                        color = blockColor.copy(alpha = 0.2f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onCycleSongRepeats(entry.id) },
+                                    ) {
+                                        Text(
+                                            text = "×${entry.repeats}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = blockColor,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
                                 }
-                                IconButton(onClick = { onRemoveSongEntry(entry.id) }) {
-                                    Icon(
-                                        Icons.Filled.Close,
-                                        contentDescription = stringResource(R.string.action_delete),
-                                        tint = tokens.textMuted,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { onMoveSongEntry(idx, idx - 1) },
+                                        enabled = idx > 0,
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                            contentDescription = "Déplacer avant",
+                                            tint = if (idx > 0) tokens.textPrimary else tokens.textMuted,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveSongEntry(idx, idx + 1) },
+                                        enabled = idx < sortedChain.lastIndex,
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Déplacer après",
+                                            tint = if (idx < sortedChain.lastIndex) tokens.textPrimary else tokens.textMuted,
+                                        )
+                                    }
+                                    IconButton(onClick = { onDuplicateSongEntry(entry.id) }) {
+                                        Icon(
+                                            Icons.Filled.ContentCopy,
+                                            contentDescription = "Dupliquer section",
+                                            tint = tokens.accentPrimary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(onClick = { onRemoveSongEntry(entry.id) }) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.action_delete),
+                                            tint = tokens.textMuted,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -56,6 +56,8 @@ data class ModelTransferProgress(
  */
 class LocalModelStore(private val context: Context) {
 
+    private val indexLock = Any()
+
     private val modelsDir: File
         get() = File(context.applicationContext.filesDir, "models").apply { mkdirs() }
 
@@ -63,7 +65,7 @@ class LocalModelStore(private val context: Context) {
         get() = File(modelsDir, "index.json")
 
     fun listInstalledModels(): List<InstalledLocalModel> {
-        val loaded = readIndex().filter { item ->
+        val loaded = synchronized(indexLock) { readIndex() }.filter { item ->
             val f = File(item.absolutePath)
             f.exists() && f.isFile && f.length() > 0L
         }
@@ -84,13 +86,13 @@ class LocalModelStore(private val context: Context) {
         }
     }
 
-    fun deleteModel(modelId: String): Boolean {
+    fun deleteModel(modelId: String): Boolean = synchronized(indexLock) {
         val list = readIndex().toMutableList()
-        val target = list.firstOrNull { it.id == modelId } ?: return false
+        val target = list.firstOrNull { it.id == modelId } ?: return@synchronized false
         runCatching { File(target.absolutePath).delete() }
         list.removeAll { it.id == modelId }
         writeIndex(list)
-        return true
+        true
     }
 
     suspend fun downloadModel(
@@ -380,7 +382,7 @@ class LocalModelStore(private val context: Context) {
         return cleaned.ifBlank { "model_${System.currentTimeMillis()}.litertlm" }
     }
 
-    private fun upsertIndex(entry: InstalledLocalModel) {
+    private fun upsertIndex(entry: InstalledLocalModel) = synchronized(indexLock) {
         val list = readIndex().filterNot { it.id == entry.id || it.fileName == entry.fileName }.toMutableList()
         list.add(0, entry)
         writeIndex(list)

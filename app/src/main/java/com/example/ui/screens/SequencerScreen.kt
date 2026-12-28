@@ -68,6 +68,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.AiQuickAction
+import com.example.ai.TrackAiLock
 import com.example.sequencer.MAX_STEPS
 import com.example.sequencer.MIN_STEPS
 import com.example.sequencer.PADS_PER_BANK
@@ -75,6 +77,7 @@ import com.example.sequencer.PadParams
 import com.example.sequencer.PatternData
 import com.example.sequencer.StepData
 import com.example.sequencer.TimeSignature
+import com.example.ui.components.TrackAiControlStrip
 import com.example.ui.theme.PulseForgeTheme
 import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
@@ -111,6 +114,11 @@ fun SequencerScreen(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = currentStep >= 0,
     exactStepProvider: (() -> Double)? = null,
+    isAiLocked: Boolean = false,
+    quickAiActions: List<AiQuickAction> = emptyList(),
+    onToggleAiLock: (TrackAiLock) -> Unit = {},
+    onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
+    onOpenAiQuickSheet: () -> Unit = {},
 ) {
     val tokens = PulseForgeTheme.tokens
     var pageIndex by remember { mutableIntStateOf(0) }
@@ -145,6 +153,16 @@ fun SequencerScreen(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if (quickAiActions.isNotEmpty()) {
+            TrackAiControlStrip(
+                lock = TrackAiLock.DRUMS,
+                isLocked = isAiLocked,
+                quickActions = quickAiActions,
+                onToggleLock = onToggleAiLock,
+                onTriggerQuickAction = onTriggerQuickAiAction,
+                onOpenAiQuickSheet = onOpenAiQuickSheet,
+            )
+        }
         // Barre supérieure : Signature, Longueur, Page, Mode Peindre/Détail
         Row(
             verticalAlignment = Alignment.CenterVertically,

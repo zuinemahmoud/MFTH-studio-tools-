@@ -59,10 +59,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.AiQuickAction
+import com.example.ai.TrackAiLock
 import com.example.sequencer.DrumKitType
 import com.example.sequencer.PADS_PER_BANK
 import com.example.sequencer.PadParams
 import com.example.sequencer.QuantizeAmount
+import com.example.ui.components.TrackAiControlStrip
 import com.example.ui.theme.PulseForgeTheme
 import kotlinx.coroutines.delay
 
@@ -83,6 +86,11 @@ fun PadsScreen(
     onToggleMute: (Int) -> Unit,
     onToggleSolo: (Int) -> Unit,
     onEditPad: (Int) -> Unit,
+    isAiLocked: Boolean = false,
+    quickAiActions: List<AiQuickAction> = emptyList(),
+    onToggleAiLock: (TrackAiLock) -> Unit = {},
+    onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
+    onOpenAiQuickSheet: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -110,6 +118,16 @@ fun PadsScreen(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (quickAiActions.isNotEmpty()) {
+            TrackAiControlStrip(
+                lock = TrackAiLock.DRUMS,
+                isLocked = isAiLocked,
+                quickActions = quickAiActions,
+                onToggleLock = onToggleAiLock,
+                onTriggerQuickAction = onTriggerQuickAiAction,
+                onOpenAiQuickSheet = onOpenAiQuickSheet,
+            )
+        }
         // Sélecteur de Kit + badge approximation si Maroc Synth
         Row(
             verticalAlignment = Alignment.CenterVertically,

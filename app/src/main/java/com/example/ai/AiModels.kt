@@ -166,6 +166,87 @@ data class AiSuggestionChip(
     val prompt: String,
 )
 
+enum class AiFallbackStrategy(val id: String, val label: String, val hint: String) {
+    ORDERED_CHAIN("ordered_chain", "Chaîne ordonnée", "Suit l'ordre principal → chaîne fallback → local → hors ligne"),
+    LOCAL_FIRST("local_first", "Local d'abord", "Tente LiteRT-LM / LAN avant de solliciter le Cloud"),
+    CLOUD_FIRST("cloud_first", "Cloud d'abord", "Privilégie Cloud/Firebase puis bascule sur Local / Hors ligne");
+
+    companion object {
+        fun fromId(id: String?): AiFallbackStrategy =
+            entries.firstOrNull { it.id == id?.trim() } ?: ORDERED_CHAIN
+    }
+}
+
+/**
+ * Profil API sauvegardable (sans jamais stocker de clé API en clair : uniquement son alias Keystore).
+ */
+data class AiApiProfile(
+    val id: String,
+    val name: String,
+    val provider: AiProviderType,
+    val endpointUrl: String,
+    val modelId: String,
+    val authType: AiAuthType = AiAuthType.BEARER,
+    val customHeadersJson: String = "",
+    val temperature: Float = 0.4f,
+    val maxTokens: Int = 1400,
+    val useJsonResponseFormat: Boolean = true,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+object AiApiProfileCodec {
+    fun encode(profiles: List<AiApiProfile>): String {
+        val arr = org.json.JSONArray()
+        profiles.forEach { p ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("provider", p.provider.id)
+                    put("endpoint", p.endpointUrl)
+                    put("model", p.modelId)
+                    put("auth", p.authType.id)
+                    put("headers", p.customHeadersJson)
+                    put("temp", p.temperature.toDouble())
+                    put("maxTok", p.maxTokens)
+                    put("jsonMode", p.useJsonResponseFormat)
+                    put("updatedAt", p.updatedAtMs)
+                },
+            )
+        }
+        return arr.toString()
+    }
+
+    fun decode(raw: String): List<AiApiProfile> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(trimmed)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim().ifBlank { "profile_$i" }
+                    add(
+                        AiApiProfile(
+                            id = id,
+                            name = o.optString("name").trim().ifBlank { "Profil ${i + 1}" },
+                            provider = AiProviderType.fromId(o.optString("provider")),
+                            endpointUrl = o.optString("endpoint"),
+                            modelId = o.optString("model"),
+                            authType = AiAuthType.fromId(o.optString("auth", AiAuthType.BEARER.id)),
+                            customHeadersJson = o.optString("headers"),
+                            temperature = o.optDouble("temp", 0.4).toFloat().coerceIn(0f, 1.5f),
+                            maxTokens = o.optInt("maxTok", 1400).coerceIn(128, 8192),
+                            useJsonResponseFormat = o.optBoolean("jsonMode", true),
+                            updatedAtMs = o.optLong("updatedAt", 0L),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
 data class AiProviderConfig(
     val provider: AiProviderType = AiProviderType.OFFLINE_ONLY,
     val endpointUrl: String = "",
@@ -180,6 +261,9 @@ data class AiProviderConfig(
     val maxTokens: Int = 1400,
     val useJsonResponseFormat: Boolean = true,
     val fallbackChain: List<AiFallbackNode> = emptyList(),
+    val systemPromptOverride: String = "",
+    val streamingEnabled: Boolean = true,
+    val fallbackStrategy: AiFallbackStrategy = AiFallbackStrategy.ORDERED_CHAIN,
 )
 
 /**

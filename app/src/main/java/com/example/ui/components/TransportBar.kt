@@ -121,6 +121,8 @@ fun TransportBar(
     onOpenExport: () -> Unit = {},
     onOpenDiagnostic: () -> Unit = {},
     onStabilizeAudio: () -> Unit = {},
+    onOpenWiki: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -393,6 +395,16 @@ fun TransportBar(
                             text = { Text("Guide rapide") },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, tint = tokens.accentPrimary) },
                             onClick = { showStudioMenu = false; onOpenGuide() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Wiki interactif & Aide IA") },
+                            leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = tokens.accentSecondary) },
+                            onClick = { showStudioMenu = false; onOpenWiki() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("À propos MFTH Studio & Logs") },
+                            leadingIcon = { Icon(Icons.Filled.Speed, contentDescription = null, tint = tokens.textSecondary) },
+                            onClick = { showStudioMenu = false; onOpenAbout() },
                         )
                     }
                 }

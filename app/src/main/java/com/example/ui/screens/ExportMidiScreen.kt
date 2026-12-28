@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -76,6 +77,9 @@ fun ExportMidiScreen(
     onConnectMidi: (Int) -> Unit,
     onDisconnectMidi: () -> Unit,
     onSelectMidiTarget: (MidiTargetInstrument) -> Unit,
+    onExportPortableProfile: (Uri) -> Unit = {},
+    onImportPortableProfile: (Uri) -> Unit = {},
+    onExportStemsZip: (Uri, WavBitDepth, ExportScope, Int) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -92,6 +96,16 @@ fun ExportMidiScreen(
         contract = ActivityResultContracts.CreateDocument("audio/wav"),
     ) { uri ->
         if (uri != null) onExportWav(uri, bitDepth, stem, scope, repeats)
+    }
+    val createStemsZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) onExportStemsZip(uri, bitDepth, scope, repeats)
+    }
+    val createStemsZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) onExportStemsZip(uri, bitDepth, scope, repeats)
     }
     val createMidiLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("audio/midi"),
@@ -112,6 +126,16 @@ fun ExportMidiScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) onImportJson(uri)
+    }
+    val createProfileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) onExportPortableProfile(uri)
+    }
+    val openProfileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) onImportPortableProfile(uri)
     }
 
     Column(
@@ -231,6 +255,18 @@ fun ExportMidiScreen(
                     Spacer(Modifier.width(6.dp))
                     Text("Exporter en WAV")
                 }
+
+                OutlinedButton(
+                    onClick = {
+                        createStemsZipLauncher.launch("${safeFileBase}_stems.zip")
+                    },
+                    enabled = !isExporting,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("export_stems_zip_button"),
+                ) {
+                    Icon(Icons.Filled.FolderZip, contentDescription = null, tint = tokens.accentSuccess, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Exporter tous les stems (ZIP : 4 WAV)", color = tokens.accentSuccess)
+                }
             }
         }
 
@@ -309,6 +345,50 @@ fun ExportMidiScreen(
                         Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Importer JSON", maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // 3b. Profil portable MFTH Studio (thème, audio, profils IA sans clé API)
+        Surface(
+            color = tokens.surfaceElevated,
+            shape = RoundedCornerShape(tokens.cardCornerRadius),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, tokens.accentPrimary.copy(alpha = 0.45f), RoundedCornerShape(tokens.cardCornerRadius)),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.DataObject, contentDescription = null, tint = tokens.accentPrimary)
+                    Column {
+                        Text("Profil Portable MFTH Studio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Sauvegarde thème, taille texte, réglages audio, prompt système & profils IA (.pulseforge-profile.json · zéro clé secrète)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textMuted,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { createProfileLauncher.launch("mfth_studio.pulseforge-profile.json") },
+                        enabled = !isExporting,
+                        colors = ButtonDefaults.buttonColors(containerColor = tokens.accentPrimary, contentColor = tokens.background),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("export_profile_button"),
+                    ) {
+                        Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Exporter profil", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { openProfileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        enabled = !isExporting,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("import_profile_button"),
+                    ) {
+                        Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Importer profil", maxLines = 1)
                     }
                 }
             }

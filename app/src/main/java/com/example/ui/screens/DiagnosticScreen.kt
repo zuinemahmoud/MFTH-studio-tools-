@@ -79,6 +79,11 @@ fun DiagnosticScreen(
     isAnalyzingAudio: Boolean = false,
     onRunAutoDetect: () -> Unit = {},
     onAutoAudioAdaptChange: (Boolean) -> Unit = {},
+    onSelectTheme: (String) -> Unit = {},
+    onTextScaleChange: (Float) -> Unit = {},
+    onLowPowerChange: (Boolean) -> Unit = {},
+    onOpenWiki: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -119,6 +124,16 @@ fun DiagnosticScreen(
                 Text(stringResource(R.string.diag_panic))
             }
         }
+
+        // Carte Apparence, Thèmes & Confort visuel
+        AppearanceSettingsCard(
+            settings = settings,
+            onSelectTheme = onSelectTheme,
+            onTextScaleChange = onTextScaleChange,
+            onLowPowerChange = onLowPowerChange,
+            onOpenWiki = onOpenWiki,
+            onOpenAbout = onOpenAbout,
+        )
 
         // Carte Détection & adaptation automatique par téléphone
         AutoAudioSetupCard(
@@ -659,6 +674,100 @@ private fun AutoAudioSetupCard(
                 colors = SwitchDefaults.colors(checkedTrackColor = tokens.accentPrimary),
                 modifier = Modifier.testTag("diag_auto_adapt_switch"),
             )
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSettingsCard(
+    settings: StudioSettings,
+    onSelectTheme: (String) -> Unit,
+    onTextScaleChange: (Float) -> Unit,
+    onLowPowerChange: (Boolean) -> Unit,
+    onOpenWiki: () -> Unit,
+    onOpenAbout: () -> Unit,
+) {
+    val tokens = PulseForgeTheme.tokens
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(tokens.surfaceElevated)
+            .border(1.dp, tokens.borderBright, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "Apparence, Thèmes & Confort",
+            style = MaterialTheme.typography.titleSmall,
+            color = tokens.accentSecondary,
+            fontWeight = FontWeight.Bold,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            com.example.ui.theme.ThemeCatalog.allThemes.forEach { t ->
+                FilterChip(
+                    selected = settings.themeId == t.id,
+                    onClick = { onSelectTheme(t.id) },
+                    label = { Text(t.displayName) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tokens.accentSecondary.copy(alpha = 0.2f),
+                        selectedLabelColor = tokens.accentSecondary,
+                    ),
+                    modifier = Modifier.testTag("diag_theme_${t.id}"),
+                )
+            }
+        }
+        Column {
+            Text(
+                text = "Taille du texte : ${(settings.textScaleFactor * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.textSecondary,
+            )
+            Slider(
+                value = settings.textScaleFactor,
+                onValueChange = onTextScaleChange,
+                valueRange = 0.9f..1.25f,
+                steps = 6,
+                colors = SliderDefaults.colors(
+                    thumbColor = tokens.accentSecondary,
+                    activeTrackColor = tokens.accentSecondary,
+                ),
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text("Mode Éco batterie & mémoire", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                Text("Diminue les effets visuels pour préserver l'autonomie", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+            }
+            Switch(
+                checked = settings.lowPowerMode,
+                onCheckedChange = onLowPowerChange,
+                colors = SwitchDefaults.colors(checkedTrackColor = tokens.accentSecondary),
+                modifier = Modifier.testTag("diag_low_power_switch"),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            androidx.compose.material3.OutlinedButton(
+                onClick = onOpenWiki,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("diag_open_wiki_button"),
+            ) {
+                Text("Wiki & Aide IA")
+            }
+            androidx.compose.material3.OutlinedButton(
+                onClick = onOpenAbout,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("diag_open_about_button"),
+            ) {
+                Text("À propos & Logs")
+            }
         }
     }
 }

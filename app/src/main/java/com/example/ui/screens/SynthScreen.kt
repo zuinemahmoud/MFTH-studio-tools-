@@ -53,6 +53,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.isActive
+import com.example.ai.AiQuickAction
+import com.example.ai.TrackAiLock
 import com.example.instruments.ArpMode
 import com.example.instruments.FilterMode
 import com.example.instruments.ModDest
@@ -66,6 +68,7 @@ import com.example.instruments.WaveType
 import com.example.music.MusicTheory
 import com.example.music.MusicalScale
 import com.example.ui.components.StudioKnob
+import com.example.ui.components.TrackAiControlStrip
 import com.example.ui.theme.PulseForgeTheme
 import kotlin.math.roundToInt
 
@@ -86,6 +89,11 @@ fun SynthScreen(
     onReleaseAll: () -> Unit,
     isPlaying: Boolean = false,
     exactStepProvider: (() -> Double)? = null,
+    isAiLocked: Boolean = false,
+    quickAiActions: List<AiQuickAction> = emptyList(),
+    onToggleAiLock: (TrackAiLock) -> Unit = {},
+    onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
+    onOpenAiQuickSheet: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -100,6 +108,16 @@ fun SynthScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
+        if (quickAiActions.isNotEmpty()) {
+            TrackAiControlStrip(
+                lock = TrackAiLock.SYNTH,
+                isLocked = isAiLocked,
+                quickActions = quickAiActions,
+                onToggleLock = onToggleAiLock,
+                onTriggerQuickAction = onTriggerQuickAiAction,
+                onOpenAiQuickSheet = onOpenAiQuickSheet,
+            )
+        }
         // 6 Presets Synthé
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),

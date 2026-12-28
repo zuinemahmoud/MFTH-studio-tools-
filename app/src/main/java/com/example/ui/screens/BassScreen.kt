@@ -56,6 +56,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.isActive
+import com.example.ai.AiQuickAction
+import com.example.ai.TrackAiLock
 import com.example.instruments.BassInputMode
 import com.example.instruments.BassParams
 import com.example.instruments.BassPattern
@@ -65,6 +67,7 @@ import com.example.instruments.WaveType
 import com.example.music.MusicTheory
 import com.example.music.MusicalScale
 import com.example.ui.components.StudioKnob
+import com.example.ui.components.TrackAiControlStrip
 import com.example.ui.theme.PulseForgeTheme
 import kotlin.math.roundToInt
 
@@ -83,6 +86,11 @@ fun BassScreen(
     onFollowChords: () -> Unit,
     isPlaying: Boolean = false,
     exactStepProvider: (() -> Double)? = null,
+    isAiLocked: Boolean = false,
+    quickAiActions: List<AiQuickAction> = emptyList(),
+    onToggleAiLock: (TrackAiLock) -> Unit = {},
+    onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
+    onOpenAiQuickSheet: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -98,6 +106,16 @@ fun BassScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
+        if (quickAiActions.isNotEmpty()) {
+            TrackAiControlStrip(
+                lock = TrackAiLock.BASS,
+                isLocked = isAiLocked,
+                quickActions = quickAiActions,
+                onToggleLock = onToggleAiLock,
+                onTriggerQuickAction = onTriggerQuickAiAction,
+                onOpenAiQuickSheet = onOpenAiQuickSheet,
+            )
+        }
         // Presets Basse (6)
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),

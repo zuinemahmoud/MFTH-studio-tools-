@@ -104,6 +104,102 @@ object LanAiEngine {
         }
     }
 
+    data class LocalPortHit(
+        val port: Int,
+        val baseUrl: String,
+        val protocol: LocalServerProtocol,
+        val models: List<String>,
+        val latencyMs: Long,
+    )
+
+    /**
+     * Scanne les ports locaux courants (Ollama 11434, LM Studio 1234, llama.cpp/vLLM 8080/8000/5000)
+     * sur la boucle locale `127.0.0.1` avec délai court (650 ms) pour trouver automatiquement
+     * un serveur LLM embarqué ou redirigé via ADB/Termux.
+     */
+    suspend fun scanLocalDevicePorts(): List<LocalPortHit> = withContext(Dispatchers.IO) {
+        val targets = listOf(
+            11434 to LocalServerProtocol.OLLAMA,
+            1234 to LocalServerProtocol.OPENAI_COMPAT,
+            8080 to LocalServerProtocol.OPENAI_COMPAT,
+            8000 to LocalServerProtocol.OPENAI_COMPAT,
+            5000 to LocalServerProtocol.OPENAI_COMPAT,
+        )
+        val hits = mutableListOf<LocalPortHit>()
+        for ((port, proto) in targets) {
+            val base = "http://127.0.0.1:$port"
+            val t0 = System.nanoTime()
+            runCatching {
+                val conn = (URL(base + proto.modelsPath).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 650
+                    readTimeout = 650
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in 200..299) {
+                        val body = CloudModelDiscovery.readBoundedText(conn.inputStream, maxChars = 262_144)
+                        val models = runCatching { parseDiscoveredModels(proto, body) }.getOrDefault(emptyList())
+                        val latencyMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                        hits.add(LocalPortHit(port, base, proto, models, latencyMs))
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        }
+        hits
+    }
+
+    suspend fun askTextQuestion(
+        question: String,
+        systemContext: String,
+        config: LanServerConfig,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val base = validateLanBaseUrl(config.baseUrl).getOrElse { return@withContext Result.failure(it) }
+        val model = config.modelId.trim()
+        if (model.isEmpty()) return@withContext Result.failure(IllegalStateException("Aucun modèle LAN sélectionné."))
+        runCatching {
+            val chatUrl = base + config.protocol.chatPath
+            val payload = JSONObject().apply {
+                put("model", model)
+                if (config.protocol == LocalServerProtocol.OLLAMA) put("stream", false) else put("temperature", 0.35)
+                put(
+                    "messages",
+                    JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content", systemContext))
+                        put(JSONObject().put("role", "user").put("content", question))
+                    },
+                )
+            }.toString()
+            val conn = (URL(chatUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = CHAT_CONNECT_TIMEOUT_MS
+                readTimeout = CHAT_READ_TIMEOUT_MS
+                requestMethod = "POST"
+                doOutput = true
+                instanceFollowRedirects = false
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            try {
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = CloudModelDiscovery.readBoundedText(stream, maxChars = 262_144)
+                if (code !in 200..299) error("Erreur HTTP $code du serveur LAN")
+                val json = JSONObject(text)
+                when (config.protocol) {
+                    LocalServerProtocol.OLLAMA -> json.getJSONObject("message").getString("content")
+                    LocalServerProtocol.OPENAI_COMPAT -> json.getJSONArray("choices").getJSONObject(0)
+                        .getJSONObject("message").getString("content")
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     /** Extrait les identifiants de modèles réels depuis Ollama (/api/tags) ou OpenAI (/v1/models). */
     fun parseDiscoveredModels(protocol: LocalServerProtocol, jsonText: String): List<String> {
         val root = JSONObject(jsonText)

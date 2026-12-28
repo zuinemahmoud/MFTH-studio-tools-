@@ -84,8 +84,10 @@ import com.example.ai.SmartActionType
 import com.example.ai.SmartFloatingAdvisor
 import com.example.ui.StudioDestination
 import com.example.ui.StudioViewModel
+import com.example.ui.components.AboutStudioDialog
 import com.example.ui.components.AiQuickSheet
 import com.example.ui.components.FloatingMiniPlayer
+import com.example.ui.components.MfthSplashOverlay
 import com.example.ui.components.PadEditorSheet
 import com.example.ui.components.StepDetailSheet
 import com.example.ui.components.StudioSpeedDialOverlay
@@ -126,6 +128,8 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
     val micDurationSec by viewModel.micDurationSec.collectAsStateWithLifecycle()
     val localRuntimeState by viewModel.localRuntimeState.collectAsStateWithLifecycle()
     val geminiStreamingPreview by viewModel.geminiStreamingPreview.collectAsStateWithLifecycle()
+    val cloudStreamingPreview by viewModel.cloudStreamingPreview.collectAsStateWithLifecycle()
+    val appLogs by viewModel.appLogs.collectAsStateWithLifecycle()
     val midiState by viewModel.midiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val focusManager = LocalFocusManager.current
@@ -143,9 +147,18 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
     }
 
     BackHandler(
-        enabled = ui.speedDialOpen || ui.showAiQuickSheet || ui.floatingPlayerExpanded || ui.destination != StudioDestination.PADS,
+        enabled = ui.showSplashOverlay ||
+            ui.showAboutDialog ||
+            ui.showWikiSheet ||
+            ui.speedDialOpen ||
+            ui.showAiQuickSheet ||
+            ui.floatingPlayerExpanded ||
+            ui.destination != StudioDestination.PADS,
     ) {
         when {
+            ui.showSplashOverlay -> viewModel.dismissSplashOverlay()
+            ui.showAboutDialog -> viewModel.setShowAboutDialog(false)
+            ui.showWikiSheet -> viewModel.setShowWikiSheet(false)
             ui.speedDialOpen -> viewModel.setSpeedDialOpen(false)
             ui.showAiQuickSheet -> viewModel.setShowAiQuickSheet(false)
             ui.floatingPlayerExpanded -> viewModel.setFloatingPlayerExpanded(false)
@@ -299,6 +312,8 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                         onOpenExport = { viewModel.navigate(StudioDestination.EXPORT_MIDI) },
                         onOpenDiagnostic = { viewModel.navigate(StudioDestination.DIAGNOSTIC) },
                         onStabilizeAudio = viewModel::stabilizeAudioHealth,
+                        onOpenWiki = { viewModel.setShowWikiSheet(true) },
+                        onOpenAbout = { viewModel.setShowAboutDialog(true) },
                     )
 
                     AnimatedVisibility(visible = !ui.isLoading && !ui.settings.onboardingDismissed) {
@@ -368,6 +383,11 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onToggleMute = viewModel::togglePadMute,
                                 onToggleSolo = viewModel::togglePadSolo,
                                 onEditPad = viewModel::openPadEditor,
+                                isAiLocked = com.example.ai.TrackAiLock.DRUMS in ui.aiLockedTracks,
+                                quickAiActions = AiQuickActionsCatalog.contextualActionsFor("pads", 2),
+                                onToggleAiLock = viewModel::toggleTrackAiLock,
+                                onTriggerQuickAiAction = viewModel::triggerQuickAiAction,
+                                onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.CREATE -> CreateScreen(
@@ -404,6 +424,11 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                     onEditPad = viewModel::openPadEditor,
                                     isPlaying = isPlaying,
                                     exactStepProvider = viewModel::exactStepPosition,
+                                    isAiLocked = com.example.ai.TrackAiLock.DRUMS in ui.aiLockedTracks,
+                                    quickAiActions = AiQuickActionsCatalog.contextualActionsFor("sequencer", 2),
+                                    onToggleAiLock = viewModel::toggleTrackAiLock,
+                                    onTriggerQuickAiAction = viewModel::triggerQuickAiAction,
+                                    onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -421,6 +446,11 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onFollowChords = viewModel::bassFollowChords,
                                 isPlaying = isPlaying,
                                 exactStepProvider = viewModel::exactStepPosition,
+                                isAiLocked = com.example.ai.TrackAiLock.BASS in ui.aiLockedTracks,
+                                quickAiActions = AiQuickActionsCatalog.contextualActionsFor("bass", 2),
+                                onToggleAiLock = viewModel::toggleTrackAiLock,
+                                onTriggerQuickAiAction = viewModel::triggerQuickAiAction,
+                                onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.SYNTH -> SynthScreen(
@@ -439,6 +469,11 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onReleaseAll = viewModel::synthReleaseAll,
                                 isPlaying = isPlaying,
                                 exactStepProvider = viewModel::exactStepPosition,
+                                isAiLocked = com.example.ai.TrackAiLock.SYNTH in ui.aiLockedTracks,
+                                quickAiActions = AiQuickActionsCatalog.contextualActionsFor("synth", 2),
+                                onToggleAiLock = viewModel::toggleTrackAiLock,
+                                onTriggerQuickAiAction = viewModel::triggerQuickAiAction,
+                                onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.MIXER_FX -> MixerFxScreen(
@@ -457,6 +492,12 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onSetMacroValue = viewModel::setMacroValue,
                                 onClearAutomation = viewModel::clearAutomation,
                                 statsFlow = viewModel.audioStats,
+                                isMixAiLocked = com.example.ai.TrackAiLock.MIXER in ui.aiLockedTracks,
+                                quickAiActions = AiQuickActionsCatalog.contextualActionsFor("mixer_fx", 2),
+                                onToggleMixAiLock = viewModel::toggleTrackAiLock,
+                                onTriggerQuickAiAction = viewModel::triggerQuickAiAction,
+                                onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
+                                onAutoMix = { viewModel.applyInstantLiveMacro(com.example.ai.InstantLiveMacro.BALANCE) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.LIVE -> LiveScreen(
@@ -589,6 +630,19 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onSaveFallbackNodeApiKey = viewModel::saveFallbackNodeApiKey,
                                 onDeleteFallbackNodeApiKey = viewModel::deleteFallbackNodeApiKey,
                                 onAddPresetToFallbackChain = viewModel::addPresetToFallbackChain,
+                                cloudStreamingPreview = cloudStreamingPreview,
+                                onClearHistory = viewModel::clearAiHistory,
+                                aiApiProfiles = ui.aiApiProfiles,
+                                activeAiProfileId = ui.activeAiProfileId,
+                                localPortHits = ui.localPortHits,
+                                isScanningLocalPorts = ui.isScanningLocalPorts,
+                                onSaveApiProfile = viewModel::saveAiApiProfile,
+                                onApplyApiProfile = viewModel::applyAiApiProfile,
+                                onDeleteApiProfile = viewModel::deleteAiApiProfile,
+                                onSaveSystemPromptOverride = viewModel::setAiSystemPromptOverride,
+                                onToggleStreamingEnabled = viewModel::setAiStreamingEnabled,
+                                onSelectFallbackStrategy = viewModel::setAiFallbackStrategy,
+                                onScanLocalPorts = viewModel::scanLocalDevicePorts,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.PATTERNS -> PatternsScreen(
@@ -608,6 +662,9 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onLoadProject = viewModel::loadProject,
                                 onRenameCurrentProject = viewModel::renameCurrentProject,
                                 onDeleteProject = viewModel::deleteProject,
+                                onMoveSongEntry = viewModel::moveSongEntry,
+                                onDuplicateSongEntry = viewModel::duplicateSongEntry,
+                                onApplyArrangementPreset = viewModel::applyArrangementPreset,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.EXPORT_MIDI -> ExportMidiScreen(
@@ -625,6 +682,9 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 onConnectMidi = viewModel::connectMidiDevice,
                                 onDisconnectMidi = viewModel::disconnectMidiDevice,
                                 onSelectMidiTarget = viewModel::setMidiTarget,
+                                onExportPortableProfile = viewModel::exportPortableProfile,
+                                onImportPortableProfile = viewModel::importPortableProfile,
+                                onExportStemsZip = viewModel::exportAllStemsZip,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             StudioDestination.DIAGNOSTIC -> DiagnosticScreen(
@@ -646,6 +706,11 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 isAnalyzingAudio = ui.isAnalyzingAudio,
                                 onRunAutoDetect = { viewModel.runAutoAudioDetection(applyResult = true) },
                                 onAutoAudioAdaptChange = viewModel::setAutoAudioAdapt,
+                                onSelectTheme = viewModel::setThemeId,
+                                onTextScaleChange = viewModel::setTextScaleFactor,
+                                onLowPowerChange = viewModel::setLowPowerMode,
+                                onOpenWiki = { viewModel.setShowWikiSheet(true) },
+                                onOpenAbout = { viewModel.setShowAboutDialog(true) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -800,6 +865,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                     onToggleFloatingPlayer = { viewModel.setFloatingPlayerVisible(!ui.floatingPlayerVisible) },
                                     onOpenDiagnostic = { viewModel.navigate(StudioDestination.DIAGNOSTIC) },
                                     onOpenLibrary = { viewModel.navigate(StudioDestination.LIBRARY) },
+                                    onOpenWiki = { viewModel.setShowWikiSheet(true) },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -808,6 +874,12 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                 }
             }
         }
+
+        MfthSplashOverlay(
+            visible = ui.showSplashOverlay,
+            lowPowerMode = ui.lowPowerMode,
+            onFinished = viewModel::dismissSplashOverlay,
+        )
     }
 
     ui.editingPadIndex?.let { padIdx ->
@@ -875,7 +947,9 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
             isBusy = ui.isAiBusy,
             autoApply = ui.aiAutoApplyQuickActions,
             canUndo = ui.canUndo,
-            streamingPreview = geminiStreamingPreview.ifBlank { localRuntimeState.streamingPreview },
+            streamingPreview = cloudStreamingPreview
+                .ifBlank { geminiStreamingPreview }
+                .ifBlank { localRuntimeState.streamingPreview },
             pendingPlan = ui.pendingAiPlan,
             lastAppliedPlan = ui.lastAppliedAiPlan,
             onSelectControlMode = viewModel::setAiControlMode,
@@ -898,6 +972,39 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
             onOfflineRescue = { viewModel.generateOfflineRescuePlan() },
             activeDestinationLabel = destLabel,
             initialCategory = recCategory,
+        )
+    }
+
+    if (ui.showWikiSheet) {
+        WikiHelpSheet(
+            isWikiAiBusy = ui.isWikiAiBusy,
+            wikiAnswer = ui.wikiAnswer,
+            aiProviderLabel = viewModel.currentAiConfig().provider.label,
+            onAskQuestion = viewModel::askWikiQuestion,
+            onNavigateTo = { dest ->
+                viewModel.setShowWikiSheet(false)
+                viewModel.navigate(dest)
+            },
+            onDismiss = { viewModel.setShowWikiSheet(false) },
+        )
+    }
+
+    if (ui.showAboutDialog) {
+        AboutStudioDialog(
+            themeId = ui.themeId,
+            textScaleFactor = ui.textScaleFactor,
+            lowPowerMode = ui.lowPowerMode,
+            logs = appLogs,
+            onSelectTheme = viewModel::setThemeId,
+            onTextScaleChange = viewModel::setTextScaleFactor,
+            onLowPowerChange = viewModel::setLowPowerMode,
+            onExportLogs = viewModel::exportErrorLogReport,
+            onClearLogs = viewModel::clearErrorLog,
+            onOpenWiki = {
+                viewModel.setShowAboutDialog(false)
+                viewModel.setShowWikiSheet(true)
+            },
+            onDismiss = { viewModel.setShowAboutDialog(false) },
         )
     }
 }
@@ -940,6 +1047,8 @@ private fun TransportBarHost(
     onOpenExport: () -> Unit,
     onOpenDiagnostic: () -> Unit,
     onStabilizeAudio: () -> Unit,
+    onOpenWiki: () -> Unit,
+    onOpenAbout: () -> Unit,
 ) {
     val stats by statsFlow.collectAsStateWithLifecycle()
     TransportBar(
@@ -979,6 +1088,8 @@ private fun TransportBarHost(
         onOpenExport = onOpenExport,
         onOpenDiagnostic = onOpenDiagnostic,
         onStabilizeAudio = onStabilizeAudio,
+        onOpenWiki = onOpenWiki,
+        onOpenAbout = onOpenAbout,
     )
 }
 

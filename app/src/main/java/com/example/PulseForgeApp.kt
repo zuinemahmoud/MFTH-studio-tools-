@@ -11,6 +11,7 @@ import com.example.ai.LocalLlmEngine
 import com.example.ai.LocalModelStore
 import com.example.audio.AudioEngine
 import com.example.audio.AudioTrackEngine
+import com.example.core.AppErrorLog
 import com.example.data.ProjectRepository
 import com.example.data.PulseForgeDatabase
 import com.example.data.RoomProjectRepository
@@ -46,6 +47,8 @@ class PulseForgeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppErrorLog.installUncaughtExceptionHandler()
+        AppErrorLog.info("App", "Démarrage MFTH Studio — PulseForge")
         database = PulseForgeDatabase.getInstance(this)
         repository = RoomProjectRepository(database.pulseForgeDao())
         sampleLibrary = RoomSampleLibrary(this, database.pulseForgeDao())
@@ -57,6 +60,7 @@ class PulseForgeApp : Application() {
         settingsStore = SettingsStore(this)
         audioEngine = AudioTrackEngine(this)
         runCatching { audioEngine.start() }
+            .onFailure { err -> AppErrorLog.error("Audio", "Échec démarrage moteur audio", err) }
     }
 
     @Suppress("DEPRECATION")

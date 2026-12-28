@@ -1,18 +1,33 @@
 package com.example.ai
 
+import com.example.core.AppErrorLog
 import com.example.library.SampleDownloader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
+import javax.net.ssl.SSLHandshakeException
 
 /**
- * Moteur IA cloud multi-fournisseurs (BYOK chiffré via Android Keystore) avec
- * chaîne de fallback ordonnée illimitée, en-têtes/auth OpenAI custom et mode JSON adaptatif.
+ * Moteur IA cloud multi-fournisseurs (BYOK chiffré via Android Keystore) avec :
+ * - Chaîne de fallback ordonnée illimitée + stratégie bidirectionnelle (Local d'abord / Cloud d'abord)
+ * - Streaming SSE temps réel (OpenAI-compat) avec aperçu live
+ * - Tentatives automatiques sur erreurs transitoires (429/502/503/504, timeout) et messages en français
+ * - Directive système personnalisable + Q&R texte pour le Wiki interactif
  */
 class CloudAiEngine(
     private val keyVault: ApiKeyVault,
@@ -23,11 +38,39 @@ class CloudAiEngine(
 
     private class HttpStatusException(val statusCode: Int, message: String) : IllegalStateException(message)
 
+    private val _streamingPreview = MutableStateFlow("")
+    val streamingPreview: StateFlow<String> = _streamingPreview.asStateFlow()
+
     override suspend fun generatePlan(
         prompt: String,
         context: StudioAiContext,
         config: AiProviderConfig,
     ): AiPlanResult = withContext(Dispatchers.IO) {
+        _streamingPreview.value = ""
+        val traces = mutableListOf<String>()
+
+        // Stratégie LOCAL_FIRST : tente d'abord LiteRT-LM puis LAN si configuré avant d'appeler le cloud
+        if (config.fallbackStrategy == AiFallbackStrategy.LOCAL_FIRST &&
+            config.provider != AiProviderType.LOCAL_RUNTIME &&
+            config.provider != AiProviderType.OFFLINE_ONLY
+        ) {
+            val localRt = runLocalRuntimeNode(prompt, context, config.microScoreMode, "Local prioritaire · LiteRT-LM")
+            if (localRt.isSuccess) {
+                return@withContext localRt.getOrThrow().copy(usedFallback = false)
+            }
+            localRt.exceptionOrNull()?.message?.let { traces.add("LiteRT-LM: $it") }
+
+            if (config.lanConfig.baseUrl.isNotBlank() && config.lanConfig.modelId.isNotBlank() &&
+                config.provider != AiProviderType.LAN_SERVER
+            ) {
+                val lanRes = LanAiEngine.generatePlan(prompt, context, config.lanConfig, autoFallback = false)
+                if (lanRes.errorMessage == null && lanRes.actions.isNotEmpty()) {
+                    return@withContext lanRes.copy(usedFallback = false)
+                }
+                lanRes.errorMessage?.let { traces.add("LAN: $it") }
+            }
+        }
+
         val attempt = runSingleNode(
             prompt = prompt,
             context = context,
@@ -41,17 +84,24 @@ class CloudAiEngine(
             maxTokens = config.maxTokens,
             useJsonResponseFormat = config.useJsonResponseFormat,
             microScoreMode = config.microScoreMode,
+            systemPromptOverride = config.systemPromptOverride,
+            streamingEnabled = config.streamingEnabled,
             keyLookupIds = listOf(config.provider.id),
             sourceLabel = "${config.provider.label}${config.modelId.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()}",
             isPrimary = true,
         )
 
         if (attempt.isSuccess) {
+            _streamingPreview.value = ""
             return@withContext attempt.getOrThrow()
         }
 
         val primaryReason = attempt.exceptionOrNull()?.message ?: "Échec fournisseur principal"
+        traces.add(primaryReason)
+        AppErrorLog.warn("IA", "Fournisseur principal en échec (${config.provider.id})", primaryReason)
+
         if (!config.autoFallback) {
+            _streamingPreview.value = ""
             return@withContext AiPlanResult(
                 summary = "Échec IA (fallback désactivé) : $primaryReason",
                 actions = emptyList(),
@@ -62,22 +112,105 @@ class CloudAiEngine(
             )
         }
 
-        return@withContext executeFallbackChain(
+        val result = executeFallbackChain(
             prompt = prompt,
             context = context,
             config = config,
-            primaryReason = primaryReason,
+            initialTraces = traces,
         )
+        _streamingPreview.value = ""
+        result
+    }
+
+    /**
+     * Répond à une question libre (ex. Wiki interactif) via le fournisseur configuré (Mode A ou B).
+     * Retourne `Pair(réponseTexte, labelSource)` ou un échec clair pour bascule hors ligne.
+     */
+    suspend fun askTextQuestion(
+        question: String,
+        systemContext: String,
+        config: AiProviderConfig,
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        when (config.provider) {
+            AiProviderType.OFFLINE_ONLY -> {
+                Result.failure(IllegalStateException("Mode hors ligne actif."))
+            }
+            AiProviderType.FIREBASE_GEMINI -> {
+                val engine = firebaseGemini
+                    ?: return@withContext Result.failure(IllegalStateException("Firebase AI Logic non initialisé."))
+                engine.askTextQuestion(question, systemContext).map { it to "Gemini (Firebase IA)" }
+            }
+            AiProviderType.LAN_SERVER -> {
+                LanAiEngine.askTextQuestion(question, systemContext, config.lanConfig)
+                    .map { it to "LAN (${config.lanConfig.modelId})" }
+            }
+            AiProviderType.LOCAL_RUNTIME -> {
+                val rt = localRuntime
+                val st = rt?.runtimeState?.value
+                if (rt == null || st == null || !st.isReady) {
+                    Result.failure(IllegalStateException("Aucun modèle .litertlm chargé."))
+                } else {
+                    rt.generateRawJson(systemContext, question).map { it to "LiteRT-LM (${st.loadedModelName ?: "local"})" }
+                }
+            }
+            AiProviderType.OPENAI_COMPAT, AiProviderType.GEMINI_COMPAT -> {
+                val trimmedEndpoint = config.endpointUrl.trim()
+                val urlCheck = SampleDownloader.validateHttpsUrl(trimmedEndpoint)
+                if (urlCheck.isFailure) {
+                    return@withContext Result.failure(IllegalStateException(urlCheck.exceptionOrNull()?.message ?: "URL HTTPS invalide."))
+                }
+                if (config.modelId.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("Aucun modèle configuré."))
+                }
+                val endpoint = CloudModelDiscovery.normalizeChatEndpoint(trimmedEndpoint, config.provider, config.modelId)
+                val apiKey = runCatching { keyVault.loadKey(config.provider.id)?.trim() }.getOrNull().orEmpty()
+                if (apiKey.isBlank() && config.authType != AiAuthType.NONE && endpointRequiresKey(endpoint, config.provider)) {
+                    return@withContext Result.failure(IllegalStateException("Clé API manquante dans le coffre."))
+                }
+                val headers = CloudModelDiscovery.buildAuthAndCustomHeaders(
+                    config.provider,
+                    apiKey,
+                    config.authType,
+                    config.customHeadersJson,
+                )
+                runCatching {
+                    val text = when (config.provider) {
+                        AiProviderType.OPENAI_COMPAT -> callOpenAiCompat(
+                            endpoint = endpoint,
+                            modelId = config.modelId.trim(),
+                            headers = headers,
+                            systemInstruction = systemContext,
+                            userPrompt = question,
+                            temperature = 0.35f,
+                            maxTokens = 700,
+                            useJsonResponseFormat = false,
+                            streamingEnabled = false,
+                        )
+                        else -> callGeminiCompat(
+                            endpoint = endpoint,
+                            headers = headers,
+                            systemInstruction = systemContext,
+                            userPrompt = question,
+                            temperature = 0.35f,
+                            maxTokens = 700,
+                            forceJsonMime = false,
+                        )
+                    }
+                    text to "${config.provider.label} (${config.modelId.trim()})"
+                }
+            }
+        }
     }
 
     private suspend fun executeFallbackChain(
         prompt: String,
         context: StudioAiContext,
         config: AiProviderConfig,
-        primaryReason: String,
+        initialTraces: List<String>,
     ): AiPlanResult {
-        val traces = mutableListOf(primaryReason)
-        var triedLocalRuntime = config.provider == AiProviderType.LOCAL_RUNTIME
+        val traces = initialTraces.toMutableList()
+        var triedLocalRuntime = config.provider == AiProviderType.LOCAL_RUNTIME ||
+            config.fallbackStrategy == AiFallbackStrategy.LOCAL_FIRST
 
         val enabledNodes = config.fallbackChain.filter { it.enabled }
         enabledNodes.forEachIndexed { idx, node ->
@@ -108,6 +241,8 @@ class CloudAiEngine(
                 maxTokens = node.maxTokens,
                 useJsonResponseFormat = node.useJsonResponseFormat,
                 microScoreMode = config.microScoreMode,
+                systemPromptOverride = config.systemPromptOverride,
+                streamingEnabled = false,
                 keyLookupIds = listOf(node.computedApiKeyAlias(), node.provider.id),
                 sourceLabel = "Fallback #${idx + 1} · ${node.label.ifBlank { node.provider.label }}",
                 isPrimary = false,
@@ -121,6 +256,38 @@ class CloudAiEngine(
             }
             val err = nodeRes.exceptionOrNull()?.message ?: "échec"
             traces.add("${node.label.ifBlank { node.provider.label }}: $err")
+        }
+
+        // Secours croisé Firebase Gemini si configuré en stratégie CLOUD_FIRST et pas encore tenté
+        if (config.fallbackStrategy == AiFallbackStrategy.CLOUD_FIRST &&
+            config.provider != AiProviderType.FIREBASE_GEMINI &&
+            firebaseGemini != null
+        ) {
+            val fbRes = runSingleNode(
+                prompt = prompt,
+                context = context,
+                provider = AiProviderType.FIREBASE_GEMINI,
+                endpointUrl = "",
+                modelId = "",
+                authType = AiAuthType.NONE,
+                customHeadersJson = "",
+                lanConfig = config.lanConfig,
+                temperature = config.temperature,
+                maxTokens = config.maxTokens,
+                useJsonResponseFormat = true,
+                microScoreMode = config.microScoreMode,
+                systemPromptOverride = config.systemPromptOverride,
+                streamingEnabled = false,
+                keyLookupIds = emptyList(),
+                sourceLabel = "Fallback · Gemini Firebase",
+                isPrimary = false,
+            )
+            if (fbRes.isSuccess) {
+                return fbRes.getOrThrow().copy(
+                    usedFallback = true,
+                    fallbackReason = traces.joinToString(" → "),
+                )
+            }
         }
 
         // Secours final sur le runtime LiteRT-LM local si pas encore tenté
@@ -154,6 +321,8 @@ class CloudAiEngine(
         maxTokens: Int,
         useJsonResponseFormat: Boolean,
         microScoreMode: MicroScoreMode,
+        systemPromptOverride: String,
+        streamingEnabled: Boolean,
         keyLookupIds: List<String>,
         sourceLabel: String,
         isPrimary: Boolean,
@@ -165,7 +334,11 @@ class CloudAiEngine(
             AiProviderType.FIREBASE_GEMINI -> {
                 val engine = firebaseGemini
                     ?: return Result.failure(IllegalStateException("Firebase AI Logic non initialisé"))
-                val res = engine.generatePlan(prompt, context, microScoreMode)
+                val effectivePrompt = systemPromptOverride.trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { "Consigne style : $it\n$prompt" }
+                    ?: prompt
+                val res = engine.generatePlan(effectivePrompt, context, microScoreMode)
                 if (res.errorMessage != null || res.actions.isEmpty()) {
                     Result.failure(IllegalStateException(res.errorMessage ?: "Aucune action Gemini"))
                 } else {
@@ -199,6 +372,8 @@ class CloudAiEngine(
                     temperature = temperature,
                     maxTokens = maxTokens,
                     useJsonResponseFormat = useJsonResponseFormat,
+                    systemPromptOverride = systemPromptOverride,
+                    streamingEnabled = streamingEnabled && isPrimary,
                     keyLookupIds = keyLookupIds,
                     sourceLabel = sourceLabel,
                 )
@@ -246,7 +421,7 @@ class CloudAiEngine(
         return Result.success(MicroLlmComposer.enrichIfPartial(prompt, context, plan))
     }
 
-    private fun runCloudHttpNode(
+    private suspend fun runCloudHttpNode(
         prompt: String,
         context: StudioAiContext,
         provider: AiProviderType,
@@ -257,6 +432,8 @@ class CloudAiEngine(
         temperature: Float,
         maxTokens: Int,
         useJsonResponseFormat: Boolean,
+        systemPromptOverride: String,
+        streamingEnabled: Boolean,
         keyLookupIds: List<String>,
         sourceLabel: String,
     ): Result<AiPlanResult> {
@@ -277,7 +454,7 @@ class CloudAiEngine(
             return Result.failure(IllegalStateException("ID de modèle requis"))
         }
 
-        val sysPrompt = buildSystemInstruction(context)
+        val sysPrompt = buildSystemInstruction(context, systemPromptOverride)
         val headers = CloudModelDiscovery.buildAuthAndCustomHeaders(provider, apiKey, authType, customHeadersJson)
         val t0 = System.nanoTime()
 
@@ -292,6 +469,7 @@ class CloudAiEngine(
                     temperature = temperature,
                     maxTokens = maxTokens,
                     useJsonResponseFormat = useJsonResponseFormat,
+                    streamingEnabled = streamingEnabled,
                 )
                 AiProviderType.GEMINI_COMPAT -> callGeminiCompat(
                     endpoint = endpoint,
@@ -300,6 +478,7 @@ class CloudAiEngine(
                     userPrompt = prompt,
                     temperature = temperature,
                     maxTokens = maxTokens,
+                    forceJsonMime = true,
                 )
                 else -> error("Fournisseur non HTTP")
             }
@@ -308,11 +487,13 @@ class CloudAiEngine(
 
         val rawText = textResult.getOrElse { err ->
             if (err is CancellationException) throw err
-            return Result.failure(IllegalStateException(sanitizeErrorMessage(err.message ?: "Erreur réseau cloud")))
+            val frMsg = translateNetworkError(err)
+            AppErrorLog.warn("IA-HTTP", "Échec requête vers ${sourceLabel}", frMsg)
+            return Result.failure(IllegalStateException(frMsg))
         }
 
         val parsed = AiActionValidator.parseAndValidateJson(rawText).getOrElse {
-            return Result.failure(IllegalStateException("JSON cloud invalide"))
+            return Result.failure(IllegalStateException("JSON cloud invalide ou tronqué"))
         }
         if (parsed.actions.isEmpty()) {
             return Result.failure(IllegalStateException("Aucune action musicale retournée"))
@@ -333,7 +514,7 @@ class CloudAiEngine(
         )
     }
 
-    private fun callOpenAiCompat(
+    private suspend fun callOpenAiCompat(
         endpoint: String,
         modelId: String,
         headers: Map<String, String>,
@@ -342,10 +523,12 @@ class CloudAiEngine(
         temperature: Float,
         maxTokens: Int,
         useJsonResponseFormat: Boolean,
+        streamingEnabled: Boolean,
     ): String {
         val isResponsesApi = endpoint.substringBefore('?').trimEnd('/').endsWith("/responses")
+        val wantStream = streamingEnabled && postOverride == null && !isResponsesApi
 
-        fun buildPayload(withJsonFormat: Boolean): String = JSONObject().apply {
+        fun buildPayload(withJsonFormat: Boolean, withStream: Boolean): String = JSONObject().apply {
             put("model", modelId)
             put("temperature", temperature.coerceIn(0f, 1.5f).toDouble())
             if (isResponsesApi) {
@@ -354,6 +537,9 @@ class CloudAiEngine(
                 put("input", userPrompt)
             } else {
                 put("max_tokens", maxTokens.coerceIn(128, 8192))
+                if (withStream) {
+                    put("stream", true)
+                }
                 if (withJsonFormat) {
                     put("response_format", JSONObject().put("type", "json_object"))
                 }
@@ -368,16 +554,33 @@ class CloudAiEngine(
         }.toString()
 
         val raw = try {
-            postJson(endpoint, buildPayload(useJsonResponseFormat), headers)
+            postWithRetries(
+                endpoint = endpoint,
+                body = buildPayload(useJsonResponseFormat, wantStream),
+                headers = headers,
+                allowSseStream = wantStream,
+            )
         } catch (httpErr: HttpStatusException) {
-            // Certains endpoints gratuits / modèles ouverts refusent `response_format: json_object` (400/422) : on retente sans !
-            if (useJsonResponseFormat && !isResponsesApi && (httpErr.statusCode == 400 || httpErr.statusCode == 422)) {
-                postJson(endpoint, buildPayload(false), headers)
+            // Certains endpoints gratuits / modèles ouverts refusent `response_format: json_object` ou `stream` (400/422) : on retente sans !
+            if ((useJsonResponseFormat || wantStream) && !isResponsesApi && (httpErr.statusCode == 400 || httpErr.statusCode == 422)) {
+                postWithRetries(
+                    endpoint = endpoint,
+                    body = buildPayload(withJsonFormat = false, withStream = false),
+                    headers = headers,
+                    allowSseStream = false,
+                )
             } else {
                 throw httpErr
             }
         }
-        return extractOpenAiAssistantText(JSONObject(raw))
+        val trimmed = raw.trim()
+        // Si le flux SSE a déjà assemblé le texte brut de l'assistant (ou JSON sans enveloppe OpenAI)
+        if (!trimmed.startsWith("{")) return trimmed
+        val obj = JSONObject(trimmed)
+        if (obj.has("choices") || obj.has("output") || obj.has("output_text")) {
+            return extractOpenAiAssistantText(obj)
+        }
+        return trimmed
     }
 
     private fun endpointRequiresKey(endpoint: String, provider: AiProviderType): Boolean {
@@ -449,14 +652,21 @@ class CloudAiEngine(
         return choice.optString("text").ifBlank { error("Contenu vide retourné par le modèle.") }
     }
 
-    private fun callGeminiCompat(
+    private suspend fun callGeminiCompat(
         endpoint: String,
         headers: Map<String, String>,
         systemInstruction: String,
         userPrompt: String,
         temperature: Float,
         maxTokens: Int,
+        forceJsonMime: Boolean,
     ): String {
+        val genCfg = JSONObject()
+            .put("temperature", temperature.coerceIn(0f, 1.5f).toDouble())
+            .put("maxOutputTokens", maxTokens.coerceIn(128, 8192))
+        if (forceJsonMime) {
+            genCfg.put("responseMimeType", "application/json")
+        }
         val body = JSONObject().apply {
             put(
                 "systemInstruction",
@@ -474,19 +684,14 @@ class CloudAiEngine(
                     ),
                 ),
             )
-            put(
-                "generationConfig",
-                JSONObject()
-                    .put("responseMimeType", "application/json")
-                    .put("temperature", temperature.coerceIn(0f, 1.5f).toDouble())
-                    .put("maxOutputTokens", maxTokens.coerceIn(128, 8192)),
-            )
+            put("generationConfig", genCfg)
         }.toString()
 
-        val raw = postJson(
+        val raw = postWithRetries(
             endpoint = endpoint,
             body = body,
             headers = headers,
+            allowSseStream = false,
         )
         val json = JSONObject(raw)
         return json.getJSONArray("candidates")
@@ -497,41 +702,135 @@ class CloudAiEngine(
             .getString("text")
     }
 
-    private fun postJson(endpoint: String, body: String, headers: Map<String, String>): String {
+    private suspend fun postWithRetries(
+        endpoint: String,
+        body: String,
+        headers: Map<String, String>,
+        allowSseStream: Boolean,
+    ): String {
+        val retryDelaysMs = longArrayOf(350L, 850L)
+        var lastError: Throwable? = null
+        for (attempt in 0..retryDelaysMs.size) {
+            try {
+                return postJsonSingle(endpoint, body, headers, allowSseStream)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpStatusException) {
+                lastError = e
+                val retryable = e.statusCode in setOf(429, 502, 503, 504)
+                if (!retryable || attempt >= retryDelaysMs.size) throw e
+                delay(retryDelaysMs[attempt])
+            } catch (e: SocketTimeoutException) {
+                lastError = e
+                if (attempt >= retryDelaysMs.size) throw e
+                delay(retryDelaysMs[attempt])
+            } catch (e: ConnectException) {
+                lastError = e
+                if (attempt >= retryDelaysMs.size) throw e
+                delay(retryDelaysMs[attempt])
+            }
+        }
+        throw lastError ?: IllegalStateException("Échec réseau")
+    }
+
+    private fun postJsonSingle(
+        endpoint: String,
+        body: String,
+        headers: Map<String, String>,
+        allowSseStream: Boolean,
+    ): String {
         postOverride?.let { return it(endpoint, body, headers) }
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
-            readTimeout = 28_000
+            readTimeout = 30_000
             requestMethod = "POST"
             doOutput = true
             instanceFollowRedirects = false
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept", if (allowSseStream) "text/event-stream, application/json" else "application/json")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         return try {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = CloudModelDiscovery.readBoundedText(stream, maxChars = 524_288)
             if (code !in 200..299) {
+                // Lit le flux d'erreur sans l'exposer directement avec des secrets
+                CloudModelDiscovery.readBoundedText(stream, maxChars = 4_096)
                 val hint = when (code) {
-                    401, 403 -> "clé API refusée ($code)"
+                    400, 422 -> "requête rejetée par le modèle ($code)"
+                    401, 403 -> "clé API refusée ou expirée ($code)"
+                    404 -> "endpoint ou modèle introuvable (404)"
                     429 -> "quota ou limite de requêtes dépassé (429)"
+                    in 500..599 -> "serveur distant surchargé ou indisponible ($code)"
                     else -> "erreur HTTP $code"
                 }
                 throw HttpStatusException(code, hint)
             }
-            text
+            val contentType = conn.contentType.orEmpty().lowercase()
+            if (allowSseStream && contentType.contains("text/event-stream")) {
+                readOpenAiSseStream(stream)
+            } else {
+                CloudModelDiscovery.readBoundedText(stream, maxChars = 524_288)
+            }
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun sanitizeErrorMessage(msg: String): String {
-        return msg.replace(Regex("[A-Za-z0-9_-]{24,}"), "[masqué]").take(160)
+    private fun readOpenAiSseStream(stream: InputStream): String {
+        val assembled = StringBuilder()
+        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+            var lines = 0
+            while (lines < 8_000) {
+                val line = reader.readLine() ?: break
+                lines++
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val payload = trimmed.removePrefix("data:").trim()
+                if (payload == "[DONE]" || payload.isEmpty()) break
+                runCatching {
+                    val obj = JSONObject(payload)
+                    val delta = obj.optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("delta")
+                    val content = delta?.optString("content").orEmpty()
+                    if (content.isNotEmpty()) {
+                        assembled.append(content)
+                        _streamingPreview.value = assembled.toString().takeLast(320)
+                    }
+                }
+            }
+        }
+        val result = assembled.toString()
+        if (result.isBlank()) {
+            error("Flux SSE vide retourné par le serveur.")
+        }
+        return result
     }
 
-    private fun buildSystemInstruction(ctx: StudioAiContext): String =
-        AiPromptBuilder.buildScoreSystemPrompt(ctx, compact = false)
+    private fun translateNetworkError(err: Throwable): String {
+        return when (err) {
+            is HttpStatusException -> err.message ?: "Erreur HTTP ${err.statusCode}"
+            is UnknownHostException -> "Serveur introuvable : vérifiez Internet ou l'adresse du fournisseur."
+            is SocketTimeoutException -> "Délai dépassé (serveur lent ou injoignable)."
+            is ConnectException -> "Connexion refusée par le serveur."
+            is SSLHandshakeException -> "Certificat HTTPS invalide ou connexion bloquée."
+            else -> {
+                val raw = err.message ?: "Erreur réseau cloud"
+                if (raw.contains("CLEARTEXT", ignoreCase = true)) {
+                    "HTTP non chiffré interdit : utilisez HTTPS."
+                } else {
+                    AppErrorLog.sanitize(raw).take(160)
+                }
+            }
+        }
+    }
+
+    private fun buildSystemInstruction(ctx: StudioAiContext, systemPromptOverride: String): String =
+        AiPromptBuilder.buildScoreSystemPrompt(
+            ctx = ctx,
+            compact = false,
+            systemPromptOverride = systemPromptOverride,
+        )
 }

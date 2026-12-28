@@ -435,4 +435,26 @@ object AiActionValidator {
         rack[MixerBus.MASTER] = masterList
         return project.copy(masterGain = profile.masterGain, fxRack = rack)
     }
+
+    /**
+     * Filtre les actions IA en ignorant celles qui ciblent une piste verrouillée en mode « Manuel ».
+     * Retourne `(actionsAutorisées, nombreIgnorées)`.
+     */
+    fun filterByLockedTracks(
+        actions: List<AiAction>,
+        lockedTracks: Set<TrackAiLock>,
+    ): Pair<List<AiAction>, Int> {
+        if (lockedTracks.isEmpty() || actions.isEmpty()) return actions to 0
+        val allowed = ArrayList<AiAction>(actions.size)
+        var skipped = 0
+        actions.forEach { action ->
+            val target = action.targetTrackLock()
+            if (target != null && target in lockedTracks) {
+                skipped++
+            } else {
+                allowed.add(action)
+            }
+        }
+        return allowed to skipped
+    }
 }

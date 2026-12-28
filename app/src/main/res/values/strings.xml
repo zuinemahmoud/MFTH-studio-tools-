@@ -158,7 +158,7 @@
     <string name="diag_focus_ok">Actif</string>
     <string name="diag_focus_lost">Interrompu</string>
     <string name="diag_panic">PANIC (Couper tout)</string>
-    <string name="diag_settings_title">Réglages Phase 1</string>
+    <string name="diag_settings_title">Réglages audio &amp; studio</string>
     <string name="diag_buffer_frames">Tampon audio</string>
     <string name="diag_haptics">Vibrations tactiles</string>
     <string name="diag_velocity_curve">Courbe de vélocité</string>

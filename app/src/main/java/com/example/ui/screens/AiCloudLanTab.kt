@@ -16,23 +16,28 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,17 +50,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.Slider
+import com.example.ai.AiApiProfile
 import com.example.ai.AiAuthType
 import com.example.ai.AiFallbackNode
+import com.example.ai.AiFallbackStrategy
 import com.example.ai.AiProviderConfig
 import com.example.ai.AiProviderType
 import com.example.ai.CloudConnectionTestResult
 import com.example.ai.CloudEndpointPreset
 import com.example.ai.CloudModelDiscovery
 import com.example.ai.DiscoveredCloudModel
+import com.example.ai.LanAiEngine
 import com.example.ai.LanProbeResult
 import com.example.ai.LocalServerProtocol
+import com.example.ai.SystemPromptTemplate
 import com.example.ui.theme.PulseForgeTheme
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -92,6 +100,17 @@ fun LazyListScope.aiCloudLanItems(
     onSaveFallbackNodeApiKey: (String, String) -> Unit = { _, _ -> },
     onDeleteFallbackNodeApiKey: (String) -> Unit = {},
     onAddPresetToFallbackChain: (CloudEndpointPreset) -> Unit = {},
+    aiApiProfiles: List<AiApiProfile> = emptyList(),
+    activeAiProfileId: String = "",
+    localPortHits: List<LanAiEngine.LocalPortHit> = emptyList(),
+    isScanningLocalPorts: Boolean = false,
+    onSaveApiProfile: (String, AiProviderType, String, String, AiAuthType, String, Float, Int, Boolean) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onApplyApiProfile: (AiApiProfile) -> Unit = {},
+    onDeleteApiProfile: (String) -> Unit = {},
+    onSaveSystemPromptOverride: (String) -> Unit = {},
+    onToggleStreamingEnabled: (Boolean) -> Unit = {},
+    onSelectFallbackStrategy: (AiFallbackStrategy) -> Unit = {},
+    onScanLocalPorts: () -> Unit = {},
 ) {
     // 1. Sélecteur unifié de la source IA + API Custom avec découverte & filtre gratuit
     item(key = "cloud_provider_card") {
@@ -105,6 +124,8 @@ fun LazyListScope.aiCloudLanItems(
         var autoFallback by remember(config.autoFallback) { mutableStateOf(config.autoFallback) }
         var apiKeyDraft by remember { mutableStateOf("") }
         var modelFilterQuery by remember { mutableStateOf("") }
+        var profileNameDraft by remember { mutableStateOf("") }
+        var systemPromptDraft by remember(config.systemPromptOverride) { mutableStateOf(config.systemPromptOverride) }
 
         var showAdvanced by remember { mutableStateOf(false) }
         var authType by remember(config.authType) { mutableStateOf(config.authType) }
@@ -450,6 +471,47 @@ fun LazyListScope.aiCloudLanItems(
                     Switch(checked = autoFallback, onCheckedChange = { autoFallback = it })
                 }
 
+                // Stratégie de priorité Fallback (Chaîne ordonnée / Local d'abord / Cloud d'abord)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Priorité de bascule :", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AiFallbackStrategy.entries.forEach { st ->
+                            FilterChip(
+                                selected = config.fallbackStrategy == st,
+                                onClick = { onSelectFallbackStrategy(st) },
+                                label = { Text(st.label) },
+                                modifier = Modifier.testTag("ai_strategy_${st.id}"),
+                            )
+                        }
+                    }
+                    Text(
+                        text = config.fallbackStrategy.hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textMuted,
+                    )
+                }
+
+                // Streaming SSE temps réel
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Streaming SSE temps réel (Cloud)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Affiche la partition au fil de la génération sur OpenAI/OpenRouter/Groq (repli auto si refusé).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textMuted,
+                        )
+                    }
+                    Switch(
+                        checked = config.streamingEnabled,
+                        onCheckedChange = onToggleStreamingEnabled,
+                        modifier = Modifier.testTag("ai_streaming_switch"),
+                    )
+                }
+
                 Button(
                     onClick = {
                         focusManager.clearFocus(force = true)
@@ -465,6 +527,147 @@ fun LazyListScope.aiCloudLanItems(
                     modifier = Modifier.fillMaxWidth().testTag("ai_save_cloud_button"),
                 ) {
                     Text("Enregistrer & activer")
+                }
+
+                // Multi-profils API nommés (sans clés en clair)
+                Surface(
+                    color = tokens.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, tokens.border, RoundedCornerShape(10.dp)),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.BookmarkAdd, contentDescription = null, tint = tokens.accentSecondary, modifier = Modifier.size(16.dp))
+                            Text("Profils API enregistrés (${aiApiProfiles.size})", style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (aiApiProfiles.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                aiApiProfiles.forEach { prof ->
+                                    val selected = prof.id == activeAiProfileId
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { onApplyApiProfile(prof) },
+                                            label = { Text(prof.name, maxLines = 1) },
+                                            modifier = Modifier.testTag("ai_profile_chip_${prof.id}"),
+                                        )
+                                        IconButton(onClick = { onDeleteApiProfile(prof.id) }) {
+                                            Icon(
+                                                Icons.Filled.Delete,
+                                                contentDescription = "Supprimer le profil ${prof.name}",
+                                                tint = tokens.accentDanger,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            OutlinedTextField(
+                                value = profileNameDraft,
+                                onValueChange = { profileNameDraft = it },
+                                label = { Text("Nom du profil (ex. Groq Free)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("ai_profile_name_input"),
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    focusManager.clearFocus(force = true)
+                                    keyboard?.hide()
+                                    onSaveApiProfile(
+                                        profileNameDraft,
+                                        provider,
+                                        endpoint,
+                                        modelId,
+                                        authType,
+                                        customHeaders,
+                                        temperature,
+                                        maxTokens,
+                                        useJsonFormat,
+                                    )
+                                    profileNameDraft = ""
+                                },
+                                modifier = Modifier.testTag("ai_profile_save_button"),
+                            ) {
+                                Text("Mémoriser")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Directives système IA personnalisables + modèles d'instructions
+    item(key = "ai_system_prompt_card") {
+        val tokens = PulseForgeTheme.tokens
+        val focusManager = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        var promptDraft by remember(config.systemPromptOverride) { mutableStateOf(config.systemPromptOverride) }
+
+        Surface(
+            color = tokens.surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, tokens.border, RoundedCornerShape(14.dp)),
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Directives artistiques IA (Prompt système)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Personnalisez le style global suivi par l'IA (Compositeur, Ingé Mix, Live DJ ou texte libre).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textMuted,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SystemPromptTemplate.entries.forEach { tpl ->
+                        FilterChip(
+                            selected = promptDraft.trim() == tpl.instruction.trim(),
+                            onClick = {
+                                promptDraft = tpl.instruction
+                                onSaveSystemPromptOverride(tpl.instruction)
+                            },
+                            label = { Text(tpl.label) },
+                            modifier = Modifier.testTag("ai_sys_tpl_${tpl.id}"),
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = promptDraft,
+                    onValueChange = { promptDraft = it },
+                    label = { Text("Instructions complémentaires (max 800 car.)") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth().testTag("ai_sys_prompt_input"),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            keyboard?.hide()
+                            onSaveSystemPromptOverride(promptDraft)
+                        },
+                        modifier = Modifier.weight(1f).testTag("ai_sys_prompt_save"),
+                    ) {
+                        Text("Appliquer directives")
+                    }
+                    if (promptDraft.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                promptDraft = ""
+                                onSaveSystemPromptOverride("")
+                            },
+                        ) {
+                            Text("Réinitialiser", color = tokens.accentDanger)
+                        }
+                    }
                 }
             }
         }
@@ -598,16 +801,50 @@ fun LazyListScope.aiCloudLanItems(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("lan_url_input"),
                 )
-                OutlinedButton(
-                    onClick = {
-                        focusManager.clearFocus(force = true)
-                        keyboard?.hide()
-                        onProbeLan(protocol, baseUrl)
-                    },
-                    enabled = baseUrl.isNotBlank() && !isProbingLan,
-                    modifier = Modifier.fillMaxWidth().testTag("lan_probe_button"),
-                ) {
-                    Text(if (isProbingLan) "Test en cours…" else "Tester & lister les modèles")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            keyboard?.hide()
+                            onProbeLan(protocol, baseUrl)
+                        },
+                        enabled = baseUrl.isNotBlank() && !isProbingLan,
+                        modifier = Modifier.weight(1f).testTag("lan_probe_button"),
+                    ) {
+                        Text(if (isProbingLan) "Test…" else "Tester & lister")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            keyboard?.hide()
+                            onScanLocalPorts()
+                        },
+                        enabled = !isScanningLocalPorts,
+                        modifier = Modifier.testTag("lan_scan_ports_button"),
+                    ) {
+                        Icon(Icons.Filled.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isScanningLocalPorts) "Scan…" else "Scanner 127.0.0.1")
+                    }
+                }
+                if (isScanningLocalPorts) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (localPortHits.isNotEmpty()) {
+                    Text("Serveurs détectés sur l'appareil :", style = MaterialTheme.typography.labelSmall, color = tokens.accentSuccess)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        localPortHits.forEach { hit ->
+                            FilterChip(
+                                selected = baseUrl.trim().trimEnd('/') == hit.baseUrl,
+                                onClick = {
+                                    protocol = hit.protocol
+                                    baseUrl = hit.baseUrl
+                                    if (hit.models.isNotEmpty()) modelId = hit.models.first()
+                                },
+                                label = { Text(":${hit.port} ${hit.protocol.label} (${hit.models.size} mod.)") },
+                            )
+                        }
+                    }
                 }
                 if (lanProbeResult != null) {
                     if (lanProbeResult.reachable) {

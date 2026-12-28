@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,9 +58,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiAction
 import com.example.ai.AiActionCategory
+import com.example.ai.AiApiProfile
 import com.example.ai.AiAuthType
 import com.example.ai.AiControlMode
 import com.example.ai.AiFallbackNode
+import com.example.ai.AiFallbackStrategy
 import com.example.ai.AiHistoryItem
 import com.example.ai.AiPlanResult
 import com.example.ai.AiProviderConfig
@@ -73,6 +76,7 @@ import com.example.ai.DeviceAiCapability
 import com.example.ai.DiscoveredCloudModel
 import com.example.ai.HfRepoSummary
 import com.example.ai.InstalledLocalModel
+import com.example.ai.LanAiEngine
 import com.example.ai.LanProbeResult
 import com.example.ai.LocalBackendChoice
 import com.example.ai.LocalRuntimeState
@@ -175,6 +179,19 @@ fun AiScreen(
     onSaveFallbackNodeApiKey: (String, String) -> Unit = { _, _ -> },
     onDeleteFallbackNodeApiKey: (String) -> Unit = {},
     onAddPresetToFallbackChain: (CloudEndpointPreset) -> Unit = {},
+    cloudStreamingPreview: String = "",
+    onClearHistory: () -> Unit = {},
+    aiApiProfiles: List<AiApiProfile> = emptyList(),
+    activeAiProfileId: String = "",
+    localPortHits: List<LanAiEngine.LocalPortHit> = emptyList(),
+    isScanningLocalPorts: Boolean = false,
+    onSaveApiProfile: (String, AiProviderType, String, String, AiAuthType, String, Float, Int, Boolean) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onApplyApiProfile: (AiApiProfile) -> Unit = {},
+    onDeleteApiProfile: (String) -> Unit = {},
+    onSaveSystemPromptOverride: (String) -> Unit = {},
+    onToggleStreamingEnabled: (Boolean) -> Unit = {},
+    onSelectFallbackStrategy: (AiFallbackStrategy) -> Unit = {},
+    onScanLocalPorts: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -538,7 +555,9 @@ fun AiScreen(
                                     modifier = Modifier.fillMaxWidth().height(3.dp),
                                 )
                             }
-                            val livePreview = geminiStreamingPreview.ifBlank { runtimeState.streamingPreview }
+                            val livePreview = cloudStreamingPreview
+                                .ifBlank { geminiStreamingPreview }
+                                .ifBlank { runtimeState.streamingPreview }
                             if ((isBusy || runtimeState.isGenerating) && livePreview.isNotBlank()) {
                                 Surface(
                                     color = tokens.surface,
@@ -642,12 +661,25 @@ fun AiScreen(
 
                     // Historique
                     item(key = "history_hdr") {
-                        Text(
-                            "Historique (${history.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = tokens.textSecondary,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        ) {
+                            Text(
+                                "Historique (${history.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.textSecondary,
+                            )
+                            if (history.isNotEmpty()) {
+                                TextButton(
+                                    onClick = onClearHistory,
+                                    modifier = Modifier.testTag("ai_clear_history_button"),
+                                ) {
+                                    Text("Effacer", color = tokens.accentDanger)
+                                }
+                            }
+                        }
                     }
                     if (history.isEmpty()) {
                         item(key = "history_empty") {
@@ -745,6 +777,17 @@ fun AiScreen(
                     onSaveFallbackNodeApiKey = onSaveFallbackNodeApiKey,
                     onDeleteFallbackNodeApiKey = onDeleteFallbackNodeApiKey,
                     onAddPresetToFallbackChain = onAddPresetToFallbackChain,
+                    aiApiProfiles = aiApiProfiles,
+                    activeAiProfileId = activeAiProfileId,
+                    localPortHits = localPortHits,
+                    isScanningLocalPorts = isScanningLocalPorts,
+                    onSaveApiProfile = onSaveApiProfile,
+                    onApplyApiProfile = onApplyApiProfile,
+                    onDeleteApiProfile = onDeleteApiProfile,
+                    onSaveSystemPromptOverride = onSaveSystemPromptOverride,
+                    onToggleStreamingEnabled = onToggleStreamingEnabled,
+                    onSelectFallbackStrategy = onSelectFallbackStrategy,
+                    onScanLocalPorts = onScanLocalPorts,
                 )
             }
 

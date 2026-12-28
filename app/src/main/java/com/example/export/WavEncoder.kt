@@ -13,6 +13,8 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.tanh
 
 enum class WavBitDepth(val id: String, val label: String, val bits: Int) {
@@ -319,6 +321,59 @@ object WavEncoder {
             customPadSamples = customPadSamples,
         )
         return baos.toByteArray() to res
+    }
+
+    /**
+     * Exporte en lot les 4 stems WAV (Master, Batterie, Basse, Synthé) dans une archive ZIP.
+     * Retourne `(octetsNonCompressés, duréeSecondes)` sans nécessiter aucune permission supplémentaire.
+     */
+    fun renderStemsZip(
+        project: ProjectState,
+        output: OutputStream,
+        baseName: String,
+        sampleRate: Int = 44100,
+        bitDepth: WavBitDepth = WavBitDepth.PCM_16,
+        scope: ExportScope = ExportScope.ACTIVE_PATTERN,
+        repeatCount: Int = 1,
+        customPadSamples: Array<FloatArray?>? = null,
+        onProgress: ((Float) -> Unit)? = null,
+    ): Pair<Long, Float> {
+        val safeBase = baseName.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "pulseforge" }
+        val stems = ExportStem.entries
+        var totalUncompressed = 0L
+        var durationSec = 0f
+
+        ZipOutputStream(output).use { zip ->
+            stems.forEachIndexed { idx, stem ->
+                val baos = ByteArrayOutputStream()
+                val res = renderProjectToWav(
+                    project = project,
+                    output = baos,
+                    sampleRate = sampleRate,
+                    bitDepth = bitDepth,
+                    stem = stem,
+                    scope = scope,
+                    repeatCount = repeatCount,
+                    customPadSamples = customPadSamples,
+                    onProgress = { p ->
+                        val overall = (idx.toFloat() + p.coerceIn(0f, 1f)) / stems.size.toFloat()
+                        onProgress?.invoke(overall.coerceIn(0f, 1f))
+                    },
+                )
+                val bytes = baos.toByteArray()
+                zip.putNextEntry(ZipEntry("${safeBase}_${stem.id}.wav"))
+                zip.write(bytes)
+                zip.closeEntry()
+                totalUncompressed += bytes.size.toLong()
+                durationSec = maxOf(durationSec, res.durationSec)
+            }
+            zip.finish()
+        }
+        onProgress?.invoke(1f)
+        return totalUncompressed to durationSec
     }
 
     private fun buildPatternSequence(

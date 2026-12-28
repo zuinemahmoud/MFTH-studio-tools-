@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material3.AlertDialog
@@ -51,6 +52,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.AiQuickAction
+import com.example.ai.TrackAiLock
 import com.example.audio.AudioEngineStats
 import com.example.core.params.ParameterRegistry
 import com.example.fx.AutomationPoint
@@ -59,7 +62,9 @@ import com.example.fx.FxType
 import com.example.fx.MacroSlot
 import com.example.fx.MixerBus
 import com.example.fx.MixerChannel
+import com.example.ui.components.SpectrumEqVisualizer
 import com.example.ui.components.StudioKnob
+import com.example.ui.components.TrackAiControlStrip
 import com.example.ui.theme.PulseForgeTheme
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
@@ -81,6 +86,12 @@ fun MixerFxScreen(
     onSetMacroValue: (index: Int, normValue: Float) -> Unit,
     onClearAutomation: () -> Unit,
     statsFlow: StateFlow<AudioEngineStats>? = null,
+    isMixAiLocked: Boolean = false,
+    quickAiActions: List<AiQuickAction> = emptyList(),
+    onToggleMixAiLock: (TrackAiLock) -> Unit = {},
+    onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
+    onOpenAiQuickSheet: () -> Unit = {},
+    onAutoMix: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -96,8 +107,25 @@ fun MixerFxScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
+        if (quickAiActions.isNotEmpty()) {
+            TrackAiControlStrip(
+                lock = TrackAiLock.MIXER,
+                isLocked = isMixAiLocked,
+                quickActions = quickAiActions,
+                onToggleLock = onToggleMixAiLock,
+                onTriggerQuickAction = onTriggerQuickAiAction,
+                onOpenAiQuickSheet = onOpenAiQuickSheet,
+            )
+        }
+
         // Sous-onglets Mixeur / Effets / Macros & Auto
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
             listOf("Mixeur", "Effets (14)", "Macros & Auto").forEachIndexed { idx, label ->
                 FilterChip(
                     selected = subTab == idx,
@@ -110,17 +138,34 @@ fun MixerFxScreen(
                     modifier = Modifier.testTag("mixfx_tab_$idx"),
                 )
             }
+            FilterChip(
+                selected = false,
+                onClick = onAutoMix,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.AutoFixHigh,
+                        contentDescription = null,
+                        tint = tokens.accentSuccess,
+                    )
+                },
+                label = { Text("Auto-Mix", style = MaterialTheme.typography.labelLarge, color = tokens.accentSuccess) },
+                modifier = Modifier.testTag("mixer_auto_mix_chip"),
+            )
         }
 
         when (subTab) {
             0 -> {
-                // Console Mixeur 4 bus : les vumètres ne sont collectés que lorsque cet onglet est visible
+                // Console Mixeur 4 bus + EQ/Spectre : les vumètres ne sont collectés que lorsque cet onglet est visible
                 val liveStats = if (statsFlow != null) {
                     val collected by statsFlow.collectAsStateWithLifecycle()
                     collected
                 } else {
                     stats
                 }
+                SpectrumEqVisualizer(
+                    stats = liveStats,
+                    fxRack = fxRack,
+                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),

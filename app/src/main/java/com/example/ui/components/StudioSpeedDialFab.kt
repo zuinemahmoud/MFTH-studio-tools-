@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -172,6 +173,7 @@ fun StudioSpeedDialOverlay(
     onToggleFloatingPlayer: () -> Unit = {},
     onOpenDiagnostic: () -> Unit = {},
     onOpenLibrary: () -> Unit = {},
+    onOpenWiki: () -> Unit = {},
 ) {
     val tokens = PulseForgeTheme.tokens
     val density = LocalDensity.current
@@ -315,6 +317,15 @@ fun StudioSpeedDialOverlay(
             accent = tokens.textPrimary,
             testTag = "fab_action_export",
             onClick = { onClose(); onOpenExport() },
+        ),
+        HubTileItem(
+            id = "wiki",
+            label = "Wiki & Aide IA",
+            subtitle = "Guides & Q&R",
+            icon = Icons.AutoMirrored.Filled.MenuBook,
+            accent = tokens.accentPrimary,
+            testTag = "smart_hub_wiki",
+            onClick = { onClose(); onOpenWiki() },
         ),
     )
 

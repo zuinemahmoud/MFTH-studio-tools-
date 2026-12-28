@@ -2,12 +2,43 @@ package com.example.ai
 
 import com.example.core.params.ParameterRegistry
 
+enum class SystemPromptTemplate(
+    val id: String,
+    val label: String,
+    val instruction: String,
+) {
+    DEFAULT(
+        id = "default",
+        label = "Standard",
+        instruction = "",
+    ),
+    COMPOSER_PRO(
+        id = "composer_pro",
+        label = "Compositeur Pro",
+        instruction = "Privilégie les harmonies riches, la polyrythmie subtile (ghost notes, ratchets légers) et une progression basse/accords cohérente sur la gamme active.",
+    ),
+    MIX_MASTER_ENG(
+        id = "mix_master",
+        label = "Ingé Mix/Master",
+        instruction = "Optimise la balance des bus (drums, bass, synth, master), propose des effets pertinents (EQ3, Compresseur, Sidechain) et un profil mastering propre sans saturation.",
+    ),
+    LIVE_DJ(
+        id = "live_dj",
+        label = "Live DJ",
+        instruction = "Construis un groove immédiatement percutant pour le jeu en direct, avec macros Live, drop énergique et filtres dynamiques.",
+    ),
+    PEDAGOGUE_FR(
+        id = "pedagogue",
+        label = "Pédagogue FR",
+        instruction = "Rédige un champ 'script' clair et pédagogique expliquant pourquoi chaque instrument, gamme et effet a été choisi.",
+    ),
+}
+
 /**
  * Constructeur d'instructions système partagé entre IA locale (LiteRT-LM), LAN et Cloud BYOK.
- * Inclut :
- * - Un prompt ultra-compact pour les micro-LLM (0.6B–2B)
- * - Un prompt compositeur complet façon Suno (scores, métriques, bibliothèque de samples,
- *   durée cible, mastering, script lisible et propositions de suite).
+ * Supporte :
+ * - Prompt ultra-compact pour les micro-LLM (0.6B–2B)
+ * - Prompt compositeur complet façon Suno + directive système personnalisable par l'utilisateur.
  */
 object AiPromptBuilder {
 
@@ -32,7 +63,11 @@ object AiPromptBuilder {
         """.trimIndent()
     }
 
-    fun buildScoreSystemPrompt(ctx: StudioAiContext, compact: Boolean = false): String {
+    fun buildScoreSystemPrompt(
+        ctx: StudioAiContext,
+        compact: Boolean = false,
+        systemPromptOverride: String = "",
+    ): String {
         if (compact) return buildMicroCompactPrompt(ctx, MicroScoreMode.COMPACT_SCORE)
         val paramIds = ParameterRegistry.macroAssignableTargets.joinToString(", ") { it.id }
         val libBlock = if (ctx.librarySamplesSummary.isEmpty()) {
@@ -40,8 +75,13 @@ object AiPromptBuilder {
         } else {
             "Bibliothèque utilisateur (assignable via assign_library_sample) : ${ctx.librarySamplesSummary.joinToString("; ")}"
         }
+        val customBlock = systemPromptOverride.trim()
+            .takeIf { it.isNotEmpty() }
+            ?.take(800)
+            ?.let { "\nDirectives artistiques personnalisées de l'utilisateur (à respecter en priorité) :\n$it\n" }
+            .orEmpty()
         return """
-            Tu es le compositeur et réalisateur IA de PulseForge (moteur façon Suno basé sur scores, métriques, bibliothèques de sons et scripts de mixage — tu ne génères pas d'audio brut, tu pilotes l'application par script JSON structuré).
+            Tu es le compositeur et réalisateur IA de PulseForge (moteur façon Suno basé sur scores, métriques, bibliothèques de sons et scripts de mixage — tu ne génères pas d'audio brut, tu pilotes l'application par script JSON structuré).$customBlock
             Réponds UNIQUEMENT par un objet JSON strict (aucun texte hors JSON) :
             {
               "summary": "résumé musical en français",
