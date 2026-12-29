@@ -1,5 +1,6 @@
 package com.example.audio
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -71,6 +73,20 @@ class AudioTrackEngine(
     override val currentSampleRate: Int = resolveNativeSampleRate()
     override val nativeBurstFrames: Int = resolveNativeBurstFrames()
 
+    private val detectedTier: AudioPerformanceTier = detectInitialTier()
+    private val deviceIsEmulator: Boolean = DeviceAudioProfiler.isLikelyEmulator(
+        Build.MANUFACTURER.orEmpty(),
+        Build.MODEL.orEmpty(),
+        Build.DEVICE.orEmpty(),
+        Build.HARDWARE.orEmpty(),
+        Build.FINGERPRINT.orEmpty(),
+    )
+
+    @Volatile private var perfTierPrefId: String = "auto"
+    @Volatile private var formatPrefId: String = "auto"
+    @Volatile private var activeTier: AudioPerformanceTier = detectedTier
+    @Volatile private var loadedKitType: DrumKitType = DrumKitType.TR_808
+
     private val minEnvSamples = FastDsp.minEnvelopeSamples(currentSampleRate, 3f)
     private val invSr = 1f / currentSampleRate.coerceAtLeast(8000)
     private val piOverTwoSr = (PI / (2.0 * currentSampleRate.coerceAtLeast(8000))).toFloat()
@@ -80,21 +96,27 @@ class AudioTrackEngine(
     private val testSineInc = 440f * invSr
     private val testSineFadeStep = 1f / FastDsp.minEnvelopeSamples(currentSampleRate, 10f)
     private val scDecay = FastDsp.decayMultiplierMs(190f, currentSampleRate)
+    private val dcBlockerR = FastDsp.dcBlockerCoeff(currentSampleRate, 18f)
     private val lastFocusRequestNs = AtomicLong(0L)
 
     private val outputRouteRef = AtomicReference(DeviceAudioProfiler.detectOutputRoute(audioManager))
     private val mainHandler = Handler(Looper.getMainLooper())
     private var deviceCallbackRegistered = false
 
+    private val initialBurstMult = maxOf(if (initialLowLatency) 4 else 6, detectedTier.defaultBurstMult)
     private val _stats = MutableStateFlow(
         AudioEngineStats(
             sampleRate = currentSampleRate,
-            bufferFrames = computeInitialBufferFrames(initialBufferFrames, initialLowLatency, 6),
+            bufferFrames = computeInitialBufferFrames(initialBufferFrames, initialLowLatency, initialBurstMult),
             nativeBurstFrames = nativeBurstFrames,
             isStableMode = !initialLowLatency,
-            activeFormatLabel = "PCM Float 32",
+            activeFormatLabel = if (shouldUsePcm16()) "PCM 16 (sûr)" else "PCM Float 32",
             outputRouteLabel = outputRouteRef.get().label,
-            activeBurstMultiplier = if (initialLowLatency) 4 else 6,
+            activeBurstMultiplier = initialBurstMult,
+            performanceTierLabel = detectedTier.label,
+            maxVoices = detectedTier.maxDrumVoices,
+            audioFormatId = "auto",
+            isEcoMode = detectedTier == AudioPerformanceTier.ECO_2GB,
         ),
     )
     override val stats: StateFlow<AudioEngineStats> = _stats.asStateFlow()
@@ -105,13 +127,13 @@ class AudioTrackEngine(
     @Volatile private var restartRequested = false
     @Volatile private var targetBufferFrames = initialBufferFrames.coerceIn(128, 4096)
     @Volatile private var lowLatencyMode = initialLowLatency
-    @Volatile private var targetBurstMultiplier = if (initialLowLatency) 4 else 6
+    @Volatile private var targetBurstMultiplier = initialBurstMult
     @Volatile private var autoAdaptEnabled = true
     @Volatile private var pausedByLifecycle = false
-    @Volatile private var forcePcm16 = false
+    @Volatile private var forcePcm16 = detectedTier.preferPcm16ByDefault || deviceIsEmulator
 
-    @Volatile private var activeIsPcm16 = false
-    @Volatile private var activeFormatLabel = "PCM Float 32"
+    @Volatile private var activeIsPcm16 = forcePcm16
+    @Volatile private var activeFormatLabel = if (forcePcm16) "PCM 16 (sûr)" else "PCM Float 32"
     @Volatile private var lastAdaptationReason = ""
 
     private var audioThread: Thread? = null
@@ -135,8 +157,10 @@ class AudioTrackEngine(
         }
     }
 
-    // Snapshots immuables échangés sans verrou
-    private val kitSamplesRef = AtomicReference(DrumSynthesizer.synthesizeKit(DrumKitType.TR_808, currentSampleRate))
+    // Snapshots immuables échangés sans verrou (kits compacts sur téléphones 2 Go RAM)
+    private val kitSamplesRef = AtomicReference(
+        DrumSynthesizer.synthesizeKit(DrumKitType.TR_808, currentSampleRate, compact = detectedTier.compactBuffers),
+    )
     private val customSamplesRef = AtomicReference(Array<FloatArray?>(TOTAL_PADS) { null })
     private val previewSampleRef = AtomicReference<FloatArray?>(null)
     private val metronomeAccent = DrumSynthesizer.synthesizeMetronomeClick(currentSampleRate, true)
@@ -507,9 +531,34 @@ class AudioTrackEngine(
         autoAdaptEnabled = enabled
     }
 
+    override fun setPerformanceTierPref(tierId: String) {
+        perfTierPrefId = tierId
+        val next = AudioPerformanceTier.fromId(tierId) ?: detectedTier
+        if (next != activeTier) {
+            activeTier = next
+            kitSamplesRef.set(DrumSynthesizer.synthesizeKit(loadedKitType, currentSampleRate, compact = next.compactBuffers))
+            targetBurstMultiplier = maxOf(targetBurstMultiplier, next.defaultBurstMult).coerceIn(4, 12)
+            if (formatPrefId == "auto") {
+                forcePcm16 = next.preferPcm16ByDefault || deviceIsEmulator
+            }
+            restartRequested = true
+        }
+    }
+
+    override fun setAudioFormatPref(formatId: String) {
+        val norm = AudioFormatPreference.fromId(formatId).id
+        if (norm == formatPrefId) return
+        formatPrefId = norm
+        val wantPcm16 = shouldUsePcm16()
+        if (wantPcm16 != forcePcm16 || wantPcm16 != activeIsPcm16) {
+            forcePcm16 = wantPcm16
+            restartRequested = true
+        }
+    }
+
     override fun applyAudioProfile(bufferFrames: Int, lowLatency: Boolean, burstMultiplier: Int) {
         val nextFrames = bufferFrames.coerceIn(128, 4096)
-        val nextMult = burstMultiplier.coerceIn(4, 12)
+        val nextMult = maxOf(burstMultiplier.coerceIn(4, 12), if (activeTier == AudioPerformanceTier.ECO_2GB) 8 else 4)
         val changed = nextFrames != targetBufferFrames || lowLatency != lowLatencyMode || nextMult != targetBurstMultiplier
         targetBufferFrames = nextFrames
         lowLatencyMode = lowLatency
@@ -556,7 +605,8 @@ class AudioTrackEngine(
     }
 
     override fun loadKit(kitType: DrumKitType) {
-        val synthesized = DrumSynthesizer.synthesizeKit(kitType, currentSampleRate)
+        loadedKitType = kitType
+        val synthesized = DrumSynthesizer.synthesizeKit(kitType, currentSampleRate, compact = activeTier.compactBuffers)
         kitSamplesRef.set(synthesized)
     }
 
@@ -609,41 +659,84 @@ class AudioTrackEngine(
         return if (prop != null && prop in 64..4096) prop else 256
     }
 
+    private fun detectInitialTier(): AudioPerformanceTier {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val isLowRam = try {
+            am?.isLowRamDevice == true
+        } catch (_: Throwable) {
+            false
+        }
+        val totalRamMb = try {
+            if (am != null) {
+                val info = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(info)
+                (info.totalMem / (1024L * 1024L)).toInt().coerceAtLeast(512)
+            } else {
+                2048
+            }
+        } catch (_: Throwable) {
+            2048
+        }
+        val maxHeapMb = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)).toInt().coerceAtLeast(64)
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val isEmu = DeviceAudioProfiler.isLikelyEmulator(
+            Build.MANUFACTURER.orEmpty(),
+            Build.MODEL.orEmpty(),
+            Build.DEVICE.orEmpty(),
+            Build.HARDWARE.orEmpty(),
+            Build.FINGERPRINT.orEmpty(),
+        )
+        return when {
+            isLowRam || isEmu || totalRamMb <= 3200 || maxHeapMb <= 192 || (cores <= 4 && totalRamMb < 4200) ->
+                AudioPerformanceTier.ECO_2GB
+            totalRamMb >= 5600 && cores >= 6 ->
+                AudioPerformanceTier.HIGH
+            else ->
+                AudioPerformanceTier.BALANCED
+        }
+    }
+
+    private fun shouldUsePcm16(): Boolean = when (AudioFormatPreference.fromId(formatPrefId)) {
+        AudioFormatPreference.PCM16 -> true
+        AudioFormatPreference.FLOAT32 -> false
+        AudioFormatPreference.AUTO -> forcePcm16 || activeTier.preferPcm16ByDefault || deviceIsEmulator
+    }
+
     private fun computeInitialBufferFrames(
         requestedFrames: Int,
         lowLatency: Boolean,
         burstMultOverride: Int = targetBurstMultiplier,
     ): Int {
+        val tier = activeTier
+        val encoding = if (shouldUsePcm16()) AudioFormat.ENCODING_PCM_16BIT else AudioFormat.ENCODING_PCM_FLOAT
+        val bytesPerFrame = if (encoding == AudioFormat.ENCODING_PCM_16BIT) BYTES_PER_STEREO_PCM16_FRAME else BYTES_PER_STEREO_FLOAT_FRAME
         val rawMinBytes = try {
-            AudioTrack.getMinBufferSize(
-                currentSampleRate,
-                AudioFormat.CHANNEL_OUT_STEREO,
-                AudioFormat.ENCODING_PCM_FLOAT,
-            )
+            AudioTrack.getMinBufferSize(currentSampleRate, AudioFormat.CHANNEL_OUT_STEREO, encoding)
         } catch (_: Throwable) {
             -1
         }
-        val minFrames = if (rawMinBytes > 0) (rawMinBytes / BYTES_PER_STEREO_FLOAT_FRAME) else nativeBurstFrames * 4
+        val minFrames = if (rawMinBytes > 0) (rawMinBytes / bytesPerFrame) else nativeBurstFrames * 4
         val burstMult = if (lowLatency) maxOf(4, burstMultOverride.coerceAtMost(6)) else maxOf(6, burstMultOverride)
         val minBurstFrames = nativeBurstFrames * burstMult
-        return maxOf(minFrames, minBurstFrames, requestedFrames)
+        return maxOf(minFrames, minBurstFrames, requestedFrames, tier.defaultRingBufferFloor)
     }
 
+    /**
+     * Clé anti-grésillement : on rend de PETITS blocs (256–512 fr = 5–10 ms)
+     * dans un GRAND tampon circulaire AudioTrack (2048–8192+ fr).
+     * Résultat : commandes ultra-réactives ET forte immunité aux pics GC / UI / IA.
+     */
     private fun computeRenderBlockFrames(requestedFrames: Int, lowLatency: Boolean, burstMult: Int = targetBurstMultiplier): Int {
-        // Aligné sur un multiple propre de la taille de bloc native
-        val base = nativeBurstFrames.coerceIn(64, 1024)
-        val stableMinMult = when {
-            burstMult >= 12 -> 4
-            burstMult >= 10 -> 3
-            else -> 2
+        val base = nativeBurstFrames.coerceIn(64, 512)
+        val targetChunk = when {
+            lowLatency -> minOf(base, 256).coerceAtLeast(128)
+            activeTier == AudioPerformanceTier.ECO_2GB -> 256
+            requestedFrames <= 512 -> 256
+            burstMult >= 10 -> 512
+            else -> 384
         }
-        val desired = if (lowLatency) {
-            base * 2
-        } else {
-            maxOf(requestedFrames.coerceIn(256, 2048), base * stableMinMult)
-        }
-        val mult = ((desired + base - 1) / base).coerceIn(1, 16)
-        return (mult * base).coerceIn(128, 2048)
+        val mult = ((targetChunk + base - 1) / base).coerceIn(1, 4)
+        return (mult * base).coerceIn(128, 512)
     }
 
     private fun requestAudioFocusIfNeeded() {
@@ -829,23 +922,31 @@ class AudioTrackEngine(
             AudioTrack.PERFORMANCE_MODE_NONE
         }
 
-        // 1 & 2. Float32 natif (ignoré si le HAL a nécessité un repli PCM 16 bits)
-        if (!forcePcm16) {
+        // 1 & 2. Float32 natif uniquement si autorisé et non forcé en PCM 16 bits
+        val usePcm16 = shouldUsePcm16()
+        if (!usePcm16) {
             tryBuild(currentSampleRate, AudioFormat.ENCODING_PCM_FLOAT, desiredFrames, primaryMode, "PCM Float 32", false)?.let { return it }
             tryBuild(currentSampleRate, AudioFormat.ENCODING_PCM_FLOAT, maxOf(desiredFrames * 2, nativeBurstFrames * 8), AudioTrack.PERFORMANCE_MODE_NONE, "PCM Float 32 (sûr)", false)?.let { return it }
         }
-        // 3. Repli PCM 16 bits universel (compatible avec 100 % des téléphones Android)
-        val pcm16Frames = maxOf(desiredFrames * 2, nativeBurstFrames * 8, 2048)
-        val pcm16Label = if (forcePcm16) "PCM 16 (stable)" else "PCM 16 (secours)"
+        // 3. PCM 16 bits universel avec dither TPDF (chemins HAL les plus propres sur 2 Go RAM / Android Go / émulateurs)
+        val pcm16Frames = maxOf(desiredFrames, nativeBurstFrames * 8, activeTier.defaultRingBufferFloor, 2048)
+        val pcm16Label = when {
+            formatPrefId == "pcm16" -> "PCM 16 (forcé)"
+            activeTier == AudioPerformanceTier.ECO_2GB -> "PCM 16 (Éco 2 Go)"
+            usePcm16 -> "PCM 16 (stable)"
+            else -> "PCM 16 (secours)"
+        }
         tryBuild(currentSampleRate, AudioFormat.ENCODING_PCM_16BIT, pcm16Frames, AudioTrack.PERFORMANCE_MODE_NONE, pcm16Label, true)?.let { return it }
-        // 4. Ultime repli PCM 16 bits 48 kHz standard
-        val lastResortBytes = maxOf(
-            AudioTrack.getMinBufferSize(48000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(8192),
-            4096 * BYTES_PER_STEREO_PCM16_FRAME,
-        )
+        // 4. Ultime repli PCM 16 bits en CONSERVANT currentSampleRate (corrige le bug de décalage 44.1/48 kHz)
+        val fallbackMinBytes = try {
+            AudioTrack.getMinBufferSize(currentSampleRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+        } catch (_: Throwable) {
+            -1
+        }.coerceAtLeast(8192)
+        val lastResortBytes = maxOf(fallbackMinBytes, 4096 * BYTES_PER_STEREO_PCM16_FRAME)
         activeIsPcm16 = true
-        activeFormatLabel = "PCM 16 48k (secours)"
-        return createTrack(48000, AudioFormat.ENCODING_PCM_16BIT, lastResortBytes, AudioTrack.PERFORMANCE_MODE_NONE)
+        activeFormatLabel = "PCM 16 (${currentSampleRate / 1000}k secours)"
+        return createTrack(currentSampleRate, AudioFormat.ENCODING_PCM_16BIT, lastResortBytes, AudioTrack.PERFORMANCE_MODE_NONE)
     }
 
     private fun audioLoop() {
@@ -863,12 +964,17 @@ class AudioTrackEngine(
         val bassDsp = BassSynthDsp(currentSampleRate)
         val synthDsp = PolySynthDsp(currentSampleRate)
 
-        val drumsFx = BusFxChainProcessor(currentSampleRate, 4)
-        val bassFx = BusFxChainProcessor(currentSampleRate, 4)
-        val synthFx = BusFxChainProcessor(currentSampleRate, 4)
-        val masterFx = BusFxChainProcessor(currentSampleRate, 4)
+        val drumsFx = BusFxChainProcessor(currentSampleRate, 4, compactBuffers = activeTier.compactBuffers)
+        val bassFx = BusFxChainProcessor(currentSampleRate, 4, compactBuffers = activeTier.compactBuffers)
+        val synthFx = BusFxChainProcessor(currentSampleRate, 4, compactBuffers = activeTier.compactBuffers)
+        val masterFx = BusFxChainProcessor(currentSampleRate, 4, compactBuffers = activeTier.compactBuffers)
 
-        val maxDelaySamples = (currentSampleRate * 1.5).toInt()
+        var lastAppliedBassParams: BassParams? = null
+        var lastAppliedSynthParams: SynthParams? = null
+        var lastAppliedRack: Map<MixerBus, List<FxSlot>>? = null
+        var lastAppliedTier: AudioPerformanceTier? = null
+
+        val maxDelaySamples = (currentSampleRate * (if (activeTier.compactBuffers) 1.0 else 1.35)).toInt()
         val delayL = FloatArray(maxDelaySamples)
         val delayR = FloatArray(maxDelaySamples)
         var delayWrite = 0
@@ -884,8 +990,8 @@ class AudioTrackEngine(
         val combsR = Array(4) { FloatArray(combSizes[it] + 23) }
         val combIdxL = IntArray(4)
         val combIdxR = IntArray(4)
-        val combFb = 0.72f
-        val combDamp = 0.25f
+        val combFb = 0.70f
+        val combDamp = 0.28f
         val combStoreL = FloatArray(4)
         val combStoreR = FloatArray(4)
         var auxBTailRemaining = 0
@@ -1061,8 +1167,9 @@ class AudioTrackEngine(
         }
 
         fun allocateVoiceIndex(chokeGroup: Int): Int {
+            val cap = activeTier.maxDrumVoices.coerceIn(8, MAX_VOICES)
             if (chokeGroup > 0) {
-                for (vi in 0 until MAX_VOICES) {
+                for (vi in 0 until cap) {
                     val v = voices[vi]
                     if (v.active && !v.isMetronome && v.chokeGroup == chokeGroup && v.envStage != 3) {
                         v.envStage = 3
@@ -1072,13 +1179,13 @@ class AudioTrackEngine(
                     }
                 }
             }
-            for (vi in 0 until MAX_VOICES) {
+            for (vi in 0 until cap) {
                 if (!voices[vi].active) return vi
             }
             var chosenIdx = 0
             var lowestScore = Float.MAX_VALUE
             var oldestAge = Long.MAX_VALUE
-            for (vi in 0 until MAX_VOICES) {
+            for (vi in 0 until cap) {
                 val v = voices[vi]
                 val score = v.envLevel + (if (v.envStage == 3 || v.stealingPending) -2f else 0f)
                 if (score < lowestScore || (score == lowestScore && v.age < oldestAge)) {
@@ -1375,9 +1482,31 @@ class AudioTrackEngine(
 
                 val blockStartNs = System.nanoTime()
 
-                // Snapshots paramètres une fois par bloc
-                bassDsp.applyParams(bassParamsRef.get())
-                synthDsp.applyParams(synthParamsRef.get())
+                // Synchronisation palier matériel (zéro alloc en régime permanent)
+                val tierNow = activeTier
+                if (tierNow !== lastAppliedTier) {
+                    lastAppliedTier = tierNow
+                    val eco = tierNow == AudioPerformanceTier.ECO_2GB
+                    bassDsp.ecoMode = eco
+                    synthDsp.ecoMode = eco
+                    synthDsp.maxVoicesCap = tierNow.maxSynthVoices
+                    drumsFx.ecoMode = eco
+                    bassFx.ecoMode = eco
+                    synthFx.ecoMode = eco
+                    masterFx.ecoMode = eco
+                }
+
+                // Snapshots paramètres une fois par bloc (ignorés si la référence n'a pas changé)
+                val bp = bassParamsRef.get()
+                if (bp !== lastAppliedBassParams) {
+                    lastAppliedBassParams = bp
+                    bassDsp.applyParams(bp)
+                }
+                val sp = synthParamsRef.get()
+                if (sp !== lastAppliedSynthParams) {
+                    lastAppliedSynthParams = sp
+                    synthDsp.applyParams(sp)
+                }
                 synthDsp.setBpm(bpm)
 
                 val mixerList = mixerChannelsRef.get()
@@ -1393,10 +1522,21 @@ class AudioTrackEngine(
                 val fxBassSlots = rack[MixerBus.BASS] ?: emptyFxSlots
                 val fxSynthSlots = rack[MixerBus.SYNTH] ?: emptyFxSlots
                 val fxMasterSlots = rack[MixerBus.MASTER] ?: emptyFxSlots
+                if (rack !== lastAppliedRack) {
+                    lastAppliedRack = rack
+                    drumsFx.releaseUnusedBuffers(fxDrumsSlots)
+                    bassFx.releaseUnusedBuffers(fxBassSlots)
+                    synthFx.releaseUnusedBuffers(fxSynthSlots)
+                    masterFx.releaseUnusedBuffers(fxMasterSlots)
+                }
                 val drumsFxActive = drumsFx.hasActiveEffect(fxDrumsSlots)
                 val bassFxActive = bassFx.hasActiveEffect(fxBassSlots)
                 val synthFxActive = synthFx.hasActiveEffect(fxSynthSlots)
                 val masterFxActive = masterFx.hasActiveEffect(fxMasterSlots)
+                if (drumsFxActive) drumsFx.prepareBlock(fxDrumsSlots, bpm)
+                if (bassFxActive) bassFx.prepareBlock(fxBassSlots, bpm)
+                if (synthFxActive) synthFx.prepareBlock(fxSynthSlots, bpm)
+                if (masterFxActive) masterFx.prepareBlock(fxMasterSlots, bpm)
 
                 // File de commandes lock-free côté audio
                 while (commandQueue.poll(cmd)) {
@@ -1558,26 +1698,27 @@ class AudioTrackEngine(
                         }
                     }
 
-                    // Lissage 1-pôle des gains et panoramiques de bus
-                    smoothDGL += (targetDGL - smoothDGL) * paramSmoothCoeff
-                    smoothDGR += (targetDGR - smoothDGR) * paramSmoothCoeff
-                    smoothBGL += (targetBGL - smoothBGL) * paramSmoothCoeff
-                    smoothBGR += (targetBGR - smoothBGR) * paramSmoothCoeff
-                    smoothSGL += (targetSGL - smoothSGL) * paramSmoothCoeff
-                    smoothSGR += (targetSGR - smoothSGR) * paramSmoothCoeff
-                    smoothMasterGain += (targetMasterGain - smoothMasterGain) * paramSmoothCoeff
+                    // Lissage 1-pôle des gains et panoramiques de bus (sauté dès convergence)
+                    if (abs(targetDGL - smoothDGL) > 1e-5f) smoothDGL += (targetDGL - smoothDGL) * paramSmoothCoeff
+                    if (abs(targetDGR - smoothDGR) > 1e-5f) smoothDGR += (targetDGR - smoothDGR) * paramSmoothCoeff
+                    if (abs(targetBGL - smoothBGL) > 1e-5f) smoothBGL += (targetBGL - smoothBGL) * paramSmoothCoeff
+                    if (abs(targetBGR - smoothBGR) > 1e-5f) smoothBGR += (targetBGR - smoothBGR) * paramSmoothCoeff
+                    if (abs(targetSGL - smoothSGL) > 1e-5f) smoothSGL += (targetSGL - smoothSGL) * paramSmoothCoeff
+                    if (abs(targetSGR - smoothSGR) > 1e-5f) smoothSGR += (targetSGR - smoothSGR) * paramSmoothCoeff
+                    if (abs(targetMasterGain - smoothMasterGain) > 1e-5f) smoothMasterGain += (targetMasterGain - smoothMasterGain) * paramSmoothCoeff
 
-                    sidechainEnv *= scDecay
+                    sidechainEnv = FastDsp.flushDenormal(sidechainEnv * scDecay)
 
-                    // ---- Bus 1 : Batterie (32 voix max) ----
+                    // ---- Bus 1 : Batterie (plafonné par palier matériel : 16 / 24 / 32 voix) ----
                     var drumL = 0f
                     var drumR = 0f
                     var sendAL = 0f
                     var sendAR = 0f
                     var sendBL = 0f
                     var sendBR = 0f
+                    val drumVoiceCap = tierNow.maxDrumVoices.coerceIn(8, MAX_VOICES)
 
-                    for (vi in 0 until MAX_VOICES) {
+                    for (vi in 0 until drumVoiceCap) {
                         val v = voices[vi]
                         if (!v.active) continue
 
@@ -1599,10 +1740,16 @@ class AudioTrackEngine(
                             val pIdx = v.padIndex
                             v.targetGainL = v.velocity * padTargetGainL[pIdx]
                             v.targetGainR = v.velocity * padTargetGainR[pIdx]
-                            v.gainL += (v.targetGainL - v.gainL) * paramSmoothCoeff
-                            v.gainR += (v.targetGainR - v.gainR) * paramSmoothCoeff
+                            if (abs(v.targetGainL - v.gainL) > 1e-5f) v.gainL += (v.targetGainL - v.gainL) * paramSmoothCoeff
+                            if (abs(v.targetGainR - v.gainR) > 1e-5f) v.gainR += (v.targetGainR - v.gainR) * paramSmoothCoeff
                             if (!padTargetFilterBypass[pIdx]) {
-                                v.filterBypass = false
+                                // Correction anti-clic : remet à zéro l'état SVF lors de la réactivation du filtre
+                                if (v.filterBypass) {
+                                    v.filterLp = 0f
+                                    v.filterBp = 0f
+                                    v.filterBypass = false
+                                    v.filterAlpha = padTargetFilterAlpha[pIdx]
+                                }
                                 v.targetFilterAlpha = padTargetFilterAlpha[pIdx]
                                 v.filterAlpha += (v.targetFilterAlpha - v.filterAlpha) * paramSmoothCoeff
                             } else {
@@ -1627,9 +1774,13 @@ class AudioTrackEngine(
                             val hp1 = s - v.filterLp - r * v.filterBp
                             v.filterBp = (v.filterBp + a * hp1).coerceIn(-3f, 3f)
                             v.filterLp = (v.filterLp + a * v.filterBp).coerceIn(-3f, 3f)
-                            val hp2 = s - v.filterLp - r * v.filterBp
-                            v.filterBp = (v.filterBp + a * hp2).coerceIn(-3f, 3f)
-                            v.filterLp = (v.filterLp + a * v.filterBp).coerceIn(-3f, 3f)
+                            if (tierNow != AudioPerformanceTier.ECO_2GB) {
+                                val hp2 = s - v.filterLp - r * v.filterBp
+                                v.filterBp = (v.filterBp + a * hp2).coerceIn(-3f, 3f)
+                                v.filterLp = (v.filterLp + a * v.filterBp).coerceIn(-3f, 3f)
+                            }
+                            v.filterLp = FastDsp.flushDenormal(v.filterLp)
+                            v.filterBp = FastDsp.flushDenormal(v.filterBp)
                             if (!v.filterLp.isFinite() || !v.filterBp.isFinite()) {
                                 v.filterLp = 0f
                                 v.filterBp = 0f
@@ -1674,7 +1825,10 @@ class AudioTrackEngine(
                             }
                         }
 
-                        val outS = s * v.envLevel * v.stealFadeGain
+                        // Micro-fondu de fin de région (48 échantillons ~1 ms) pour supprimer les clics de découpe/boucle
+                        val distToEdge = if (v.reverse) (v.pos - v.startPos) else (v.endPos - v.pos)
+                        val edgeFade = if (distToEdge < 48.0) (distToEdge / 48.0).toFloat().coerceIn(0f, 1f) else 1f
+                        val outS = s * v.envLevel * v.stealFadeGain * edgeFade
                         val l = outS * v.gainL
                         val r = outS * v.gainR
                         drumL += l
@@ -1799,39 +1953,42 @@ class AudioTrackEngine(
                     var revL = 0f
                     var revR = 0f
                     val revIn = (sendBL + sendBR) * 0.35f
+                    val revCombCount = if (tierNow == AudioPerformanceTier.ECO_2GB) 2 else 4
                     if (abs(revIn) > 0.0005f) {
-                        auxBTailRemaining = currentSampleRate * 2
+                        auxBTailRemaining = if (tierNow == AudioPerformanceTier.ECO_2GB) currentSampleRate else (currentSampleRate * 3) / 2
                     }
                     if (auxBTailRemaining > 0) {
                         var nanDetected = false
-                        for (c in 0 until 4) {
+                        var revEnergy = 0f
+                        for (c in 0 until revCombCount) {
                             val bufL = combsL[c]
                             val iL = combIdxL[c]
                             val oL = bufL[iL]
-                            val stL = oL * (1f - combDamp) + combStoreL[c] * combDamp
+                            val stL = FastDsp.flushDenormal(oL * (1f - combDamp) + combStoreL[c] * combDamp)
                             val nextL = revIn + stL * combFb
                             if (!nextL.isFinite()) {
                                 nanDetected = true
                                 break
                             }
                             combStoreL[c] = stL
-                            bufL[iL] = nextL.coerceIn(-2f, 2f)
+                            bufL[iL] = FastDsp.flushDenormal(nextL.coerceIn(-2f, 2f))
                             combIdxL[c] = if (iL + 1 >= bufL.size) 0 else iL + 1
                             revL += oL
 
                             val bufR = combsR[c]
                             val iR = combIdxR[c]
                             val oR = bufR[iR]
-                            val stR = oR * (1f - combDamp) + combStoreR[c] * combDamp
+                            val stR = FastDsp.flushDenormal(oR * (1f - combDamp) + combStoreR[c] * combDamp)
                             val nextR = revIn + stR * combFb
                             if (!nextR.isFinite()) {
                                 nanDetected = true
                                 break
                             }
                             combStoreR[c] = stR
-                            bufR[iR] = nextR.coerceIn(-2f, 2f)
+                            bufR[iR] = FastDsp.flushDenormal(nextR.coerceIn(-2f, 2f))
                             combIdxR[c] = if (iR + 1 >= bufR.size) 0 else iR + 1
                             revR += oR
+                            revEnergy += abs(oL) + abs(oR)
                         }
                         if (nanDetected) {
                             for (c in 0 until 4) {
@@ -1843,6 +2000,8 @@ class AudioTrackEngine(
                             revL = 0f
                             revR = 0f
                             auxBTailRemaining = 0
+                        } else if (revEnergy < 1e-5f && abs(revIn) < 1e-5f) {
+                            auxBTailRemaining = (auxBTailRemaining - 16).coerceAtLeast(0)
                         } else {
                             auxBTailRemaining--
                         }
@@ -1880,11 +2039,11 @@ class AudioTrackEngine(
                     var rawL = FastDsp.sanitize(preMasterL)
                     var rawR = FastDsp.sanitize(preMasterR)
 
-                    // Filtre DC 1-pôle avant limiteur
-                    val dcL = rawL - dcPrevInL + 0.995f * dcPrevOutL
+                    // Filtre DC 1-pôle (~18 Hz) respectant les basses sub 808 + anti-dénormalisé
+                    val dcL = FastDsp.flushDenormal(rawL - dcPrevInL + dcBlockerR * dcPrevOutL)
                     dcPrevInL = rawL
                     if (dcL.isFinite()) dcPrevOutL = dcL else { dcPrevInL = 0f; dcPrevOutL = 0f }
-                    val dcR = rawR - dcPrevInR + 0.995f * dcPrevOutR
+                    val dcR = FastDsp.flushDenormal(rawR - dcPrevInR + dcBlockerR * dcPrevOutR)
                     dcPrevInR = rawR
                     if (dcR.isFinite()) dcPrevOutR = dcR else { dcPrevInR = 0f; dcPrevOutR = 0f }
 
@@ -1931,7 +2090,8 @@ class AudioTrackEngine(
                 val totalSamples = outBuffer.size
                 if (activeIsPcm16) {
                     for (si in 0 until totalSamples) {
-                        pcm16OutBuffer[si] = (outBuffer[si].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                        val dither = nextRandFloat() - nextRandFloat()
+                        pcm16OutBuffer[si] = FastDsp.floatToPcm16Dithered(outBuffer[si], dither)
                     }
                 }
                 var writeFailed = false
@@ -2039,9 +2199,9 @@ class AudioTrackEngine(
                                     AppErrorLog.warn("Audio", reason)
                                     restartRequested = true
                                 }
-                                !grownNow && !activeIsPcm16 && targetBurstMultiplier >= 12 && deltaSinceAdapt >= 4 -> {
+                                !grownNow && !activeIsPcm16 && formatPrefId != "float32" && (targetBurstMultiplier >= 8 || underruns >= 6) && deltaSinceAdapt >= 2 -> {
                                     forcePcm16 = true
-                                    val reason = "Coupures persistantes en Float32 : bascule auto en PCM 16 bits"
+                                    val reason = "Coupures en Float32 : bascule auto en PCM 16 bits ditherisé"
                                     lastAdaptationReason = reason
                                     autoAdaptCounter.incrementAndGet()
                                     lastAutoAdaptNs = nowNs
@@ -2061,6 +2221,12 @@ class AudioTrackEngine(
                     }
                     val usedMb = cachedUsedMb
                     val maxMb = cachedMaxMb
+                    val fxRamKb = (
+                        drumsFx.allocatedBufferBytes() +
+                            bassFx.allocatedBufferBytes() +
+                            synthFx.allocatedBufferBytes() +
+                            masterFx.allocatedBufferBytes()
+                        ) / 1024
 
                     _stats.value = AudioEngineStats(
                         isRunning = true,
@@ -2094,6 +2260,11 @@ class AudioTrackEngine(
                         activeBurstMultiplier = targetBurstMultiplier,
                         autoAdaptationCount = autoAdaptCounter.get(),
                         lastAdaptationReason = lastAdaptationReason,
+                        performanceTierLabel = activeTier.label,
+                        maxVoices = activeTier.maxDrumVoices,
+                        fxBufferKb = fxRamKb,
+                        audioFormatId = formatPrefId,
+                        isEcoMode = activeTier == AudioPerformanceTier.ECO_2GB,
                     )
                 }
             }

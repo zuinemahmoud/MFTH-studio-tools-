@@ -865,10 +865,14 @@ private fun StudioDestinationContent(
                 isPlaying = isPlaying,
                 exactStepProvider = viewModel::exactStepPosition,
                 isAiLocked = com.example.ai.TrackAiLock.DRUMS in ui.aiLockedTracks,
+                isAiBusy = ui.isAiBusy,
                 quickAiActions = AiQuickActionsCatalog.contextualActionsFor("sequencer", 2),
                 onToggleAiLock = viewModel::toggleTrackAiLock,
                 onTriggerQuickAiAction = viewModel::triggerQuickAiAction,
                 onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
+                onGenerateAiVariation = viewModel::generateSequencerAiVariation,
+                onGenerateInstantVariation = viewModel::generateSequencerInstantVariation,
+                onCancelAiGeneration = viewModel::cancelAiGeneration,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1166,6 +1170,9 @@ private fun StudioDestinationContent(
             onOpenWiki = { viewModel.setShowWikiSheet(true) },
             onOpenAbout = { viewModel.setShowAboutDialog(true) },
             onClearClip = viewModel::clearClip,
+            onAudioTierPrefChange = viewModel::setAudioTierPref,
+            onAudioFormatPrefChange = viewModel::setAudioFormatPref,
+            onBuildDebugReport = viewModel::buildAudioDebugReport,
             modifier = Modifier.fillMaxSize(),
         )
     }

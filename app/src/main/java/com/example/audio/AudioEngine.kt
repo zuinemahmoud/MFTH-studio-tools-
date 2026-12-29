@@ -46,6 +46,8 @@ interface AudioEngine {
     fun setLowLatencyMode(enabled: Boolean)
     fun setBurstMultiplier(multiplier: Int) {}
     fun setAutoAdaptEnabled(enabled: Boolean) {}
+    fun setPerformanceTierPref(tierId: String) {}
+    fun setAudioFormatPref(formatId: String) {}
     fun applyAudioProfile(bufferFrames: Int, lowLatency: Boolean, burstMultiplier: Int) {
         setBurstMultiplier(burstMultiplier)
         setLowLatencyMode(lowLatency)

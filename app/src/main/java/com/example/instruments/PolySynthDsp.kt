@@ -49,10 +49,16 @@ class PolySynthDsp(private val sampleRate: Int) {
 
     private val invSr = 1f / sampleRate.coerceAtLeast(8000)
     private val maxCutoffHz = sampleRate * 0.43f
+    private val maxEcoCutoffHz = sampleRate * 0.28f
+    private val piOverSr = (PI / sampleRate.coerceAtLeast(8000)).toFloat()
     private val piOverTwoSr = (PI / (2.0 * sampleRate.coerceAtLeast(8000))).toFloat()
     private val minEnvSamples = FastDsp.minEnvelopeSamples(sampleRate, 3f)
     private val stealFadeStep = 1f / FastDsp.minEnvelopeSamples(sampleRate, 4f)
     private val paramSmoothCoeff = FastDsp.smoothingCoeff(12f, sampleRate)
+
+    /** Mode éco (téléphones 2 Go RAM) : max 6 voix, max 2 unissons, SVF simple passe. */
+    @JvmField var ecoMode: Boolean = false
+    @JvmField var maxVoicesCap: Int = MAX_VOICES
 
     private var smoothCutoffHz = 3200f
     private var smoothResonance = 0.28f
@@ -108,6 +114,7 @@ class PolySynthDsp(private val sampleRate: Int) {
     private var hasActiveMod = false
 
     private var cachedBpm = 120
+    private var beatsPerSec = 2f
 
     fun applyParams(p: SynthParams) {
         osc1Wave = p.osc1Wave
@@ -183,12 +190,17 @@ class PolySynthDsp(private val sampleRate: Int) {
     }
 
     fun setBpm(bpm: Int) {
-        cachedBpm = bpm.coerceIn(40, 240)
+        val safe = bpm.coerceIn(40, 240)
+        if (safe != cachedBpm) {
+            cachedBpm = safe
+            beatsPerSec = safe / 60f
+        }
     }
 
     fun activeVoiceCount(): Int {
         var count = 0
-        for (i in 0 until MAX_VOICES) {
+        val cap = maxVoicesCap.coerceIn(2, MAX_VOICES)
+        for (i in 0 until cap) {
             if (voices[i].active) count++
         }
         return count
@@ -215,9 +227,10 @@ class PolySynthDsp(private val sampleRate: Int) {
 
     fun noteOn(midiNote: Int, centsOffset: Float, velocity: Float, gateSamples: Long = 0L) {
         recomputeCoeffsIfNeeded()
+        val cap = (if (ecoMode) minOf(maxVoicesCap, 6) else maxVoicesCap).coerceIn(2, MAX_VOICES)
         // Recherche indexée (zéro allocation de lambda/itérateur)
         var freeIdx = -1
-        for (i in 0 until MAX_VOICES) {
+        for (i in 0 until cap) {
             if (!voices[i].active) {
                 freeIdx = i
                 break
@@ -231,7 +244,7 @@ class PolySynthDsp(private val sampleRate: Int) {
         var bestIdx = 0
         var lowestScore = Float.MAX_VALUE
         val denom = (voiceAge + 1L).toFloat()
-        for (i in 0 until MAX_VOICES) {
+        for (i in 0 until cap) {
             val v = voices[i]
             val score = v.env1 * 10f + (v.age.toFloat() / denom) + (if (v.stealingFade) -5f else 0f)
             if (score < lowestScore) {
@@ -308,24 +321,37 @@ class PolySynthDsp(private val sampleRate: Int) {
     }
 
     fun processSample(): Float {
-        // Lissage des paramètres globaux
-        smoothCutoffHz += (cutoffHz - smoothCutoffHz) * paramSmoothCoeff
-        smoothResonance += (resonance - smoothResonance) * paramSmoothCoeff
-        smoothVolume += (volume - smoothVolume) * paramSmoothCoeff
+        // Lissage des paramètres globaux (sauté quand convergé)
+        if (abs(cutoffHz - smoothCutoffHz) > 0.2f) {
+            smoothCutoffHz += (cutoffHz - smoothCutoffHz) * paramSmoothCoeff
+        }
+        if (abs(resonance - smoothResonance) > 0.0005f) {
+            smoothResonance += (resonance - smoothResonance) * paramSmoothCoeff
+        }
+        if (abs(volume - smoothVolume) > 0.0005f) {
+            smoothVolume += (volume - smoothVolume) * paramSmoothCoeff
+        }
 
         // LFO synchronisés au tempo (table sinus)
-        val beatsPerSec = cachedBpm / 60f
-        lfo1Phase += (beatsPerSec / lfo1SyncDiv) * invSr
-        if (lfo1Phase >= 1f) lfo1Phase -= 1f
-        lfo2Phase += (beatsPerSec / lfo2SyncDiv) * invSr
-        if (lfo2Phase >= 1f) lfo2Phase -= 1f
-        val lfo1 = if (hasActiveMod) FastDsp.fastSin01(lfo1Phase) * lfo1Amount else 0f
-        val lfo2 = if (hasActiveMod) FastDsp.fastSin01(lfo2Phase) * lfo2Amount else 0f
+        var lfo1 = 0f
+        var lfo2 = 0f
+        if (hasActiveMod) {
+            lfo1Phase += (beatsPerSec / lfo1SyncDiv) * invSr
+            if (lfo1Phase >= 1f) lfo1Phase -= 1f
+            lfo2Phase += (beatsPerSec / lfo2SyncDiv) * invSr
+            if (lfo2Phase >= 1f) lfo2Phase -= 1f
+            lfo1 = FastDsp.fastSin01(lfo1Phase) * lfo1Amount
+            lfo2 = FastDsp.fastSin01(lfo2Phase) * lfo2Amount
+        }
 
         var sum = 0f
-        val uni = unisonVoices
+        val uni = if (ecoMode) minOf(unisonVoices, 2) else unisonVoices
         val invUni = 1f / uni
-        val q = (1f - smoothResonance * 0.82f).coerceIn(0.22f, 1f)
+        val q = (1f - smoothResonance * 0.80f).coerceIn(0.24f, 1f)
+        val cutMax = if (ecoMode) maxEcoCutoffHz else maxCutoffHz
+        val srFactor = if (ecoMode) piOverSr else piOverTwoSr
+        val fMax = if (ecoMode) 0.56f else 0.72f
+        val filterPasses = if (ecoMode) 1 else 2
 
         for (i in 0 until MAX_VOICES) {
             val v = voices[i]
@@ -472,16 +498,18 @@ class PolySynthDsp(private val sampleRate: Int) {
             var raw = (o1 * (1f - oscMix) + o2 * oscMix) * 0.78f + sub * 0.34f + nz
             if (!raw.isFinite()) raw = 0f
 
-            // Filtre SVF LP / HP / BP suréchantillonné 2x + garde NaN/Inf
-            val modCutoff = (smoothCutoffHz * (1f + cutMod)).coerceIn(80f, maxCutoffHz)
-            val fNorm = modCutoff * piOverTwoSr
-            val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
+            // Filtre SVF LP / HP / BP (1x éco 2 Go, 2x normal) + garde NaN/Inf + anti-dénormalisé
+            val modCutoff = (smoothCutoffHz * (1f + cutMod)).coerceIn(80f, cutMax)
+            val fNorm = modCutoff * srFactor
+            val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, fMax)
             var hpOut = 0f
-            for (step in 0 until 2) {
+            for (step in 0 until filterPasses) {
                 hpOut = raw - v.lp - q * v.bp
                 v.bp = (v.bp + f * hpOut).coerceIn(-3f, 3f)
                 v.lp = (v.lp + f * v.bp).coerceIn(-3f, 3f)
             }
+            v.lp = FastDsp.flushDenormal(v.lp)
+            v.bp = FastDsp.flushDenormal(v.bp)
             if (!v.lp.isFinite() || !v.bp.isFinite()) {
                 v.lp = 0f
                 v.bp = 0f
@@ -493,11 +521,11 @@ class PolySynthDsp(private val sampleRate: Int) {
                 FilterMode.BP -> v.bp
             }
 
-            // Marge >= 6 dB par voix (0.45f) + fondu de vol de voix
-            sum += filtered * v.env1 * v.velocity * v.stealGain * ampMod.coerceIn(0.2f, 1.5f) * 0.45f
+            // Marge propre pour les accords (0.34f par voix : évite l'écrasement saturé à 6–8 notes)
+            sum += filtered * v.env1 * v.velocity * v.stealGain * ampMod.coerceIn(0.2f, 1.5f) * 0.34f
         }
 
-        return FastDsp.fastTanh(sum * smoothVolume)
+        return FastDsp.softLimit(sum * smoothVolume)
     }
 
     companion object {

@@ -35,4 +35,9 @@ data class AudioEngineStats(
     val activeBurstMultiplier: Int = 6,
     val autoAdaptationCount: Int = 0,
     val lastAdaptationReason: String = "",
+    val performanceTierLabel: String = "Équilibré",
+    val maxVoices: Int = 24,
+    val fxBufferKb: Int = 0,
+    val audioFormatId: String = "auto",
+    val isEcoMode: Boolean = false,
 )

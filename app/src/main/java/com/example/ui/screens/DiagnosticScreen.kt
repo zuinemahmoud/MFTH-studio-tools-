@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
@@ -44,9 +45,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -86,9 +92,13 @@ fun DiagnosticScreen(
     onOpenWiki: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     onClearClip: () -> Unit = {},
+    onAudioTierPrefChange: (String) -> Unit = {},
+    onAudioFormatPrefChange: (String) -> Unit = {},
+    onBuildDebugReport: () -> String = { "" },
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
+    val context = LocalContext.current
     val liveStats = if (statsFlow != null) {
         val collected by statsFlow.collectAsStateWithLifecycle()
         collected
@@ -211,7 +221,7 @@ fun DiagnosticScreen(
                 )
                 MetricTile(
                     label = stringResource(R.string.diag_voices),
-                    value = "${liveStats.activeVoices} / 32",
+                    value = "${liveStats.activeVoices} / ${liveStats.maxVoices}",
                     color = tokens.accentSecondary,
                     modifier = Modifier.weight(1f),
                 )
@@ -230,9 +240,9 @@ fun DiagnosticScreen(
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
-                    label = stringResource(R.string.diag_native_burst),
-                    value = "${liveStats.nativeBurstFrames} fr",
-                    color = tokens.textSecondary,
+                    label = stringResource(R.string.diag_fx_ram),
+                    value = "${liveStats.fxBufferKb} Ko",
+                    color = tokens.accentSuccess,
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
@@ -242,6 +252,11 @@ fun DiagnosticScreen(
                     modifier = Modifier.weight(1f),
                 )
             }
+            MetricRow(
+                label = stringResource(R.string.diag_tier_title),
+                value = "${liveStats.performanceTierLabel} · ${stringResource(R.string.diag_native_burst)} ${liveStats.nativeBurstFrames} fr",
+                valueColor = if (liveStats.isEcoMode) tokens.accentSuccess else tokens.textSecondary,
+            )
 
             // Bouton Test sinus (preuve audio pure 440 Hz)
             Button(
@@ -285,6 +300,25 @@ fun DiagnosticScreen(
                     Icon(Icons.Filled.Refresh, contentDescription = null)
                     Text(stringResource(R.string.diag_reset_underruns))
                 }
+            }
+            val copiedMsg = stringResource(R.string.diag_report_copied)
+            androidx.compose.material3.OutlinedButton(
+                onClick = {
+                    val report = onBuildDebugReport()
+                    if (report.isNotBlank()) {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("PulseForge Audio Report", report))
+                        Toast.makeText(context, copiedMsg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("diag_copy_report_button"),
+            ) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.padding(start = 6.dp))
+                Text(stringResource(R.string.diag_copy_report))
             }
         }
 
@@ -360,6 +394,59 @@ fun DiagnosticScreen(
                 }
             }
 
+            // Profil performance & RAM (optimisé dès 2 Go RAM)
+            Text(stringResource(R.string.diag_tier_title), style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                listOf(
+                    "auto" to R.string.diag_tier_auto,
+                    "eco_2gb" to R.string.diag_tier_eco,
+                    "balanced" to R.string.diag_tier_balanced,
+                    "high" to R.string.diag_tier_high,
+                ).forEach { (id, labelRes) ->
+                    FilterChip(
+                        selected = settings.audioTierPref == id,
+                        onClick = { onAudioTierPrefChange(id) },
+                        label = { Text(stringResource(labelRes), style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = tokens.accentSuccess.copy(alpha = 0.25f),
+                            selectedLabelColor = tokens.accentSuccess,
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("diag_tier_$id"),
+                    )
+                }
+            }
+
+            // Format de sortie PCM (PCM 16 ditherisé recommandé sur téléphones 2 Go RAM)
+            Text(stringResource(R.string.diag_format_title), style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                listOf(
+                    "auto" to R.string.diag_format_auto,
+                    "pcm16" to R.string.diag_format_pcm16,
+                    "float32" to R.string.diag_format_float32,
+                ).forEach { (id, labelRes) ->
+                    FilterChip(
+                        selected = settings.audioFormatPref == id,
+                        onClick = { onAudioFormatPrefChange(id) },
+                        label = { Text(stringResource(labelRes), style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.25f),
+                            selectedLabelColor = tokens.accentPrimary,
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("diag_format_$id"),
+                    )
+                }
+            }
+
             // Taille tampon
             Text(stringResource(R.string.diag_buffer_frames), style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
             Row(
@@ -375,6 +462,9 @@ fun DiagnosticScreen(
                             selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.25f),
                             selectedLabelColor = tokens.accentPrimary,
                         ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("diag_buffer_$frames"),
                     )
                 }
             }

@@ -110,6 +110,16 @@
     <string name="seq_sig_denominator">Unité (2, 4, 8, 16)</string>
     <string name="seq_pattern_length_title">Longueur du pattern (1–64 pas)</string>
     <string name="seq_track_length_title">Longueur piste %1$s (1–64)</string>
+    <string name="seq_ai_generate_button">IA</string>
+    <string name="seq_ai_generate_cd">Générateur IA de variations et fills</string>
+    <string name="seq_ai_stop_button">Stop</string>
+    <string name="seq_ai_sheet_title">Générateur IA · Variations &amp; Fills</string>
+    <string name="seq_ai_sheet_subtitle">Modifie uniquement les pistes ciblées (annulable avec Undo).</string>
+    <string name="seq_ai_targets_label">Pistes ciblées (%1$d)</string>
+    <string name="seq_ai_locked_notice">La batterie est verrouillée en mode Manuel.</string>
+    <string name="seq_ai_unlock_action">Déverrouiller</string>
+    <string name="seq_ai_run_button">Générer avec l\'IA</string>
+    <string name="seq_ai_instant_button">Express local</string>
 
     <!-- Détail de pas -->
     <string name="step_detail_title">%1$s — Pas %2$d</string>
@@ -193,6 +203,18 @@
     <string name="diag_health_high_load">Charge DSP élevée (%1$d%%)</string>
     <string name="diag_health_adapted">Tampon adapté automatiquement</string>
     <string name="diag_clear_clip">Effacer CLIP</string>
+    <string name="diag_tier_title">Profil performance &amp; RAM</string>
+    <string name="diag_tier_auto">Auto</string>
+    <string name="diag_tier_eco">Éco 2 Go</string>
+    <string name="diag_tier_balanced">Équilibré</string>
+    <string name="diag_tier_high">Haute perf</string>
+    <string name="diag_format_title">Format de sortie PCM</string>
+    <string name="diag_format_auto">Auto</string>
+    <string name="diag_format_pcm16">PCM 16 (sûr)</string>
+    <string name="diag_format_float32">Float 32</string>
+    <string name="diag_fx_ram">RAM FX</string>
+    <string name="diag_copy_report">Copier rapport debug</string>
+    <string name="diag_report_copied">Rapport audio copié dans le presse-papiers.</string>
 
     <!-- Tutoriel rapide / Aide -->
     <string name="guide_title">Démarrage rapide (60s)</string>

@@ -16,8 +16,9 @@ import kotlin.random.Random
 object DrumSynthesizer {
     private const val TWO_PI = 2.0 * PI
 
-    fun synthesizeKit(kit: DrumKitType, sampleRate: Int): Array<FloatArray> {
+    fun synthesizeKit(kit: DrumKitType, sampleRate: Int, compact: Boolean = false): Array<FloatArray> {
         val sr = sampleRate.coerceIn(22050, 96000)
+        val maxCompactSamples = (sr * 0.65f).toInt().coerceAtLeast(4096)
         val bankA = Array(PADS_PER_BANK) { pad ->
             val raw = when (kit) {
                 DrumKitType.TR_808 -> synth808(pad, sr)
@@ -27,7 +28,8 @@ object DrumSynthesizer {
                 DrumKitType.TECHNO -> synthTechno(pad, sr)
                 DrumKitType.MOROCCAN -> synthMoroccan(pad, sr)
             }
-            polishBuffer(raw, sr, 0.88f)
+            val sized = if (compact && raw.size > maxCompactSamples) raw.copyOf(maxCompactSamples) else raw
+            polishBuffer(sized, sr, 0.88f)
         }
         // Banque B : variantes pré-synthétisées plus punchy/harmoniques (chaque pad est réellement différent)
         return Array(TOTAL_PADS) { pad ->

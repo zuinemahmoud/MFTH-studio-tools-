@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -69,6 +71,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ai.AiQuickAction
+import com.example.ai.SeqAiIntensity
+import com.example.ai.SeqAiMode
+import com.example.ai.SeqAiScope
 import com.example.ai.TrackAiLock
 import com.example.sequencer.MAX_STEPS
 import com.example.sequencer.MIN_STEPS
@@ -77,6 +82,7 @@ import com.example.sequencer.PadParams
 import com.example.sequencer.PatternData
 import com.example.sequencer.StepData
 import com.example.sequencer.TimeSignature
+import com.example.ui.components.SequencerAiGeneratorSheet
 import com.example.ui.components.TrackAiControlStrip
 import com.example.ui.theme.PulseForgeTheme
 import kotlinx.coroutines.isActive
@@ -115,16 +121,21 @@ fun SequencerScreen(
     isPlaying: Boolean = currentStep >= 0,
     exactStepProvider: (() -> Double)? = null,
     isAiLocked: Boolean = false,
+    isAiBusy: Boolean = false,
     quickAiActions: List<AiQuickAction> = emptyList(),
     onToggleAiLock: (TrackAiLock) -> Unit = {},
     onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
     onOpenAiQuickSheet: () -> Unit = {},
+    onGenerateAiVariation: (SeqAiMode, SeqAiScope, SeqAiIntensity) -> Unit = { _, _, _ -> },
+    onGenerateInstantVariation: (SeqAiMode, SeqAiScope, SeqAiIntensity) -> Unit = { _, _, _ -> },
+    onCancelAiGeneration: () -> Unit = {},
 ) {
     val tokens = PulseForgeTheme.tokens
     var pageIndex by remember { mutableIntStateOf(0) }
     var detailMode by remember { mutableStateOf(false) }
     var showSigDialog by remember { mutableStateOf(false) }
     var showPatLenDialog by remember { mutableStateOf(false) }
+    var showAiGeneratorSheet by remember { mutableStateOf(false) }
     var editingTrackLenPad by remember { mutableStateOf<Int?>(null) }
 
     val pageSize = 16
@@ -163,60 +174,120 @@ fun SequencerScreen(
                 onOpenAiQuickSheet = onOpenAiQuickSheet,
             )
         }
-        // Barre supérieure : Signature, Longueur, Page, Mode Peindre/Détail
+        // Barre supérieure : Signature, Longueur, Page, Mode Peindre/Détail + bouton Générateur IA fixe
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            SeqChip(
-                label = pattern.timeSignature.displayLabel(),
-                active = true,
-                accent = tokens.accentPrimary,
-                onClick = { showSigDialog = true },
-                testTag = "seq_signature_chip",
-            )
-            SeqChip(
-                label = stringResource(R.string.seq_steps_count, pattern.safeLength),
-                active = false,
-                accent = tokens.accentPrimary,
-                onClick = { showPatLenDialog = true },
-                testTag = "seq_length_chip",
-            )
-            SeqChip(
-                label = stringResource(if (detailMode) R.string.seq_edit_step_mode else R.string.seq_paint_mode),
-                active = detailMode,
-                accent = tokens.accentSecondary,
-                onClick = { detailMode = !detailMode },
-                testTag = "seq_mode_chip",
-            )
-            SeqChip(
-                label = if (activeBank == 0) stringResource(R.string.pads_bank_a) else stringResource(R.string.pads_bank_b),
-                active = activeBank == 1,
-                accent = tokens.accentWarning,
-                onClick = { onSelectBank(if (activeBank == 0) 1 else 0) },
-                testTag = "seq_bank_chip",
-            )
-            if (totalPages > 1) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { pageIndex = (safePage - 1).coerceAtLeast(0) },
-                        enabled = safePage > 0,
-                    ) {
-                        Icon(Icons.Filled.ChevronLeft, contentDescription = "Page précédente")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                SeqChip(
+                    label = pattern.timeSignature.displayLabel(),
+                    active = true,
+                    accent = tokens.accentPrimary,
+                    onClick = { showSigDialog = true },
+                    testTag = "seq_signature_chip",
+                )
+                SeqChip(
+                    label = stringResource(R.string.seq_steps_count, pattern.safeLength),
+                    active = false,
+                    accent = tokens.accentPrimary,
+                    onClick = { showPatLenDialog = true },
+                    testTag = "seq_length_chip",
+                )
+                SeqChip(
+                    label = stringResource(if (detailMode) R.string.seq_edit_step_mode else R.string.seq_paint_mode),
+                    active = detailMode,
+                    accent = tokens.accentSecondary,
+                    onClick = { detailMode = !detailMode },
+                    testTag = "seq_mode_chip",
+                )
+                SeqChip(
+                    label = if (activeBank == 0) stringResource(R.string.pads_bank_a) else stringResource(R.string.pads_bank_b),
+                    active = activeBank == 1,
+                    accent = tokens.accentWarning,
+                    onClick = { onSelectBank(if (activeBank == 0) 1 else 0) },
+                    testTag = "seq_bank_chip",
+                )
+                if (totalPages > 1) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { pageIndex = (safePage - 1).coerceAtLeast(0) },
+                            enabled = safePage > 0,
+                        ) {
+                            Icon(Icons.Filled.ChevronLeft, contentDescription = "Page précédente")
+                        }
+                        Text(
+                            text = stringResource(R.string.seq_page_label, safePage + 1, totalPages),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textPrimary,
+                        )
+                        IconButton(
+                            onClick = { pageIndex = (safePage + 1).coerceAtMost(totalPages - 1) },
+                            enabled = safePage < totalPages - 1,
+                        ) {
+                            Icon(Icons.Filled.ChevronRight, contentDescription = "Page suivante")
+                        }
                     }
-                    Text(
-                        text = stringResource(R.string.seq_page_label, safePage + 1, totalPages),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = tokens.textPrimary,
-                    )
-                    IconButton(
-                        onClick = { pageIndex = (safePage + 1).coerceAtMost(totalPages - 1) },
-                        enabled = safePage < totalPages - 1,
-                    ) {
-                        Icon(Icons.Filled.ChevronRight, contentDescription = "Page suivante")
+                }
+            }
+
+            // Bouton générateur IA de variations et fills (toujours visible sans défilement)
+            val aiButtonColor = if (isAiBusy) tokens.accentDanger else tokens.accentSecondary
+            val aiCd = stringResource(R.string.seq_ai_generate_cd)
+            Surface(
+                color = aiButtonColor.copy(alpha = 0.22f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .border(1.5.dp, aiButtonColor, RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(10.dp))
+                    .semantics { contentDescription = aiCd }
+                    .clickable {
+                        if (isAiBusy) onCancelAiGeneration() else showAiGeneratorSheet = true
+                    }
+                    .testTag("seq_ai_generate_button"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    if (isAiBusy) {
+                        CircularProgressIndicator(
+                            color = aiButtonColor,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.seq_ai_stop_button),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = aiButtonColor,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = aiButtonColor,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.seq_ai_generate_button),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = aiButtonColor,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
@@ -435,6 +506,20 @@ fun SequencerScreen(
                 editingTrackLenPad = null
             },
             onDismiss = { editingTrackLenPad = null },
+        )
+    }
+
+    if (showAiGeneratorSheet) {
+        SequencerAiGeneratorSheet(
+            pattern = pattern,
+            pads = pads,
+            selectedPadIndex = selectedPadIndex,
+            isAiLocked = isAiLocked,
+            isAiBusy = isAiBusy,
+            onUnlockDrums = { onToggleAiLock(TrackAiLock.DRUMS) },
+            onGenerateAi = onGenerateAiVariation,
+            onGenerateInstant = onGenerateInstantVariation,
+            onDismiss = { showAiGeneratorSheet = false },
         )
     }
 }

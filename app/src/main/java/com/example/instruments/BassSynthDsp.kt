@@ -75,7 +75,12 @@ class BassSynthDsp(private val sampleRate: Int) {
 
     private val invSr = 1f / sampleRate.coerceAtLeast(8000)
     private val maxCutoffHz = sampleRate * 0.42f
+    private val maxEcoCutoffHz = sampleRate * 0.28f
+    private val piOverSr = (PI / sampleRate.coerceAtLeast(8000)).toFloat()
     private val piOverTwoSr = (PI / (2.0 * sampleRate.coerceAtLeast(8000))).toFloat()
+
+    /** Mode éco (téléphones 2 Go RAM) : filtre SVF simple passe sûr et rapide. */
+    @JvmField var ecoMode: Boolean = false
 
     fun applyParams(p: BassParams) {
         wave = p.wave
@@ -134,15 +139,24 @@ class BassSynthDsp(private val sampleRate: Int) {
     ) {
         val freq = FastDsp.midiToFreq(midiNote, centsOffset).coerceIn(24f, 1200f)
         val shouldLegato = (gateOpen && legato) || slide
+        val wasIdle = ampStage == 0 && ampEnv < 0.001f
         targetFreq = freq
         slideActive = slide
         if (!shouldLegato) {
             currentFreq = freq
             ampStage = 1
             filtEnv = if (accent) 1.25f else 1.0f
+            if (wasIdle) {
+                lp = 0f
+                bp = 0f
+            }
         } else if (ampStage == 0 || ampStage == 4) {
             ampStage = 1
             filtEnv = if (accent) 1.15f else 0.9f
+            if (wasIdle) {
+                lp = 0f
+                bp = 0f
+            }
         }
         accentLevel = (if (accent) 0.25f else 0f) + (velocity.coerceIn(0.1f, 1f) - 0.85f) * 0.15f
         gateOpen = true
@@ -181,13 +195,19 @@ class BassSynthDsp(private val sampleRate: Int) {
         if (ampStage == 0 && ampEnv < 0.0005f) return 0f
 
         // Lissage des paramètres (supprime les bruits de fermeture éclair)
-        smoothCutoffHz += (cutoffHz - smoothCutoffHz) * paramSmoothCoeff
-        smoothResonance += (resonance - smoothResonance) * paramSmoothCoeff
-        smoothVolume += (volume - smoothVolume) * paramSmoothCoeff
+        if (abs(cutoffHz - smoothCutoffHz) > 0.2f) {
+            smoothCutoffHz += (cutoffHz - smoothCutoffHz) * paramSmoothCoeff
+        }
+        if (abs(resonance - smoothResonance) > 0.0005f) {
+            smoothResonance += (resonance - smoothResonance) * paramSmoothCoeff
+        }
+        if (abs(volume - smoothVolume) > 0.0005f) {
+            smoothVolume += (volume - smoothVolume) * paramSmoothCoeff
+        }
 
         // Glide exponentiel doux (coefficient précalculé)
         val gc = if (slideActive) slideGlideCoeff else glideCoeff
-        currentFreq = if (gc > 0f) {
+        currentFreq = if (gc > 0f && abs(targetFreq - currentFreq) > 0.02f) {
             targetFreq + (currentFreq - targetFreq) * gc
         } else {
             targetFreq
@@ -224,25 +244,29 @@ class BassSynthDsp(private val sampleRate: Int) {
 
         // Drive doux (fastTanh)
         if (drive > 0.01f) {
-            s = FastDsp.fastTanh(s * (1f + drive * 3.0f))
+            s = FastDsp.fastTanh(s * (1f + drive * 2.8f))
         }
 
-        // Enveloppe filtre multiplicative (zéro exp())
-        filtEnv *= filtDecayMult
+        // Enveloppe filtre multiplicative (zéro exp(), anti-dénormalisé)
+        filtEnv = FastDsp.flushDenormal(filtEnv * filtDecayMult)
 
-        // Filtre SVF passe-bas résonant suréchantillonné 2x + garde NaN/Inf
-        val modCutoff = (smoothCutoffHz * (1f + filtEnv * filterEnvAmount * 3.2f + lfo * 0.80f))
-            .coerceIn(60f, maxCutoffHz)
-        // Coefficient exact pour SVF suréchantillonné 2x : sin(pi * fc / (2 * sr))
-        val fNorm = (modCutoff * piOverTwoSr)
-        val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
-        val q = (1f - smoothResonance * 0.82f).coerceIn(0.22f, 1f)
+        // Filtre SVF passe-bas résonant (1x en mode Éco 2 Go, 2x sinon) + garde NaN/Inf
+        val cutMax = if (ecoMode) maxEcoCutoffHz else maxCutoffHz
+        val modCutoff = (smoothCutoffHz * (1f + filtEnv * filterEnvAmount * 3.0f + lfo * 0.78f))
+            .coerceIn(60f, cutMax)
+        val fNorm = modCutoff * (if (ecoMode) piOverSr else piOverTwoSr)
+        val fMax = if (ecoMode) 0.56f else 0.72f
+        val f = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, fMax)
+        val q = (1f - smoothResonance * 0.80f).coerceIn(0.24f, 1f)
         if (!s.isFinite()) s = 0f
-        for (step in 0 until 2) {
+        val passes = if (ecoMode) 1 else 2
+        for (step in 0 until passes) {
             val hp = s - lp - q * bp
             bp = (bp + f * hp).coerceIn(-3f, 3f)
             lp = (lp + f * bp).coerceIn(-3f, 3f)
         }
+        lp = FastDsp.flushDenormal(lp)
+        bp = FastDsp.flushDenormal(bp)
         if (!lp.isFinite() || !bp.isFinite()) {
             lp = 0f
             bp = 0f
@@ -272,11 +296,14 @@ class BassSynthDsp(private val sampleRate: Int) {
                 if (ampEnv < 0.0005f) {
                     ampEnv = 0f
                     ampStage = 0
+                    lp = 0f
+                    bp = 0f
                 }
             }
         }
 
-        // Marge de >= 6 dB (0.5f) pour éviter toute saturation en sommation
-        return FastDsp.fastTanh(lp * ampEnv * smoothVolume * 0.5f)
+        // Marge de >= 6 dB (0.48f) + limite douce sans écrasement agressif
+        val out = lp * ampEnv * smoothVolume * 0.48f
+        return FastDsp.softLimit(out)
     }
 }

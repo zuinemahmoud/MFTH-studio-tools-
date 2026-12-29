@@ -145,6 +145,30 @@ object FastDsp {
     /** Nettoie une valeur flottante contre NaN/Inf. */
     fun sanitize(x: Float): Float = if (x.isFinite()) x else 0f
 
+    /** Élimine les nombres dénormalisés (évite les chutes de perf x10 sur CPU ARM entrée de gamme). */
+    fun flushDenormal(x: Float): Float = if (x > -1e-15f && x < 1e-15f) 0f else x
+
+    /** Arrondi rapide sans appel natif Math.round() pour le bitcrusher temps réel. */
+    fun fastRound(x: Float): Float = if (x >= 0f) (x + 0.5f).toInt().toFloat() else (x - 0.5f).toInt().toFloat()
+
+    /**
+     * Conversion Float32 [-1, 1] -> PCM 16 bits avec arrondi et léger dither triangulaire TPDF
+     * (supprime le grain de quantification sur les fins de réverb et les faibles volumes).
+     */
+    fun floatToPcm16Dithered(sample: Float, ditherNeg1To1: Float): Short {
+        val safe = if (sample.isFinite()) sample else 0f
+        val scaled = safe * 32767f + ditherNeg1To1 * 0.5f
+        val rounded = if (scaled >= 0f) (scaled + 0.5f).toInt() else (scaled - 0.5f).toInt()
+        return rounded.coerceIn(-32767, 32767).toShort()
+    }
+
+    /** Coefficient passe-haut bloqueur de DC (~18 Hz) respectant les basses sub 808. */
+    fun dcBlockerCoeff(sampleRate: Int, cutoffHz: Float = 18f): Float {
+        val sr = sampleRate.coerceAtLeast(8000).toDouble()
+        val r = 1.0 - (TWO_PI * cutoffHz.coerceIn(5f, 40f).toDouble() / sr)
+        return r.toFloat().coerceIn(0.985f, 0.9992f)
+    }
+
     /** Nombre minimal d'échantillons pour 3 ms (protection anti-clic). */
     fun minEnvelopeSamples(sampleRate: Int, minMs: Float = 3f): Float {
         return (sampleRate.coerceAtLeast(8000) * (minMs * 0.001f)).coerceAtLeast(24f)

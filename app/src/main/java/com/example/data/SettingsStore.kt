@@ -27,6 +27,8 @@ data class StudioSettings(
     val autoAudioAdapt: Boolean = true,
     val autoSetupApplied: Boolean = false,
     val autoSetupProfileLabel: String = "",
+    val audioTierPref: String = "auto",
+    val audioFormatPref: String = "auto",
     val hapticsEnabled: Boolean = true,
     val velocityCurve: VelocityCurve = VelocityCurve.LINEAR,
     val calibrationMs: Int = 0,
@@ -71,6 +73,8 @@ class SettingsStore(private val context: Context) {
         val AUTO_AUDIO_ADAPT = booleanPreferencesKey("auto_audio_adapt")
         val AUTO_SETUP_APPLIED = booleanPreferencesKey("auto_setup_applied")
         val AUTO_SETUP_LABEL = stringPreferencesKey("auto_setup_label")
+        val AUDIO_TIER_PREF = stringPreferencesKey("audio_tier_pref")
+        val AUDIO_FORMAT_PREF = stringPreferencesKey("audio_format_pref")
         val HAPTICS = booleanPreferencesKey("haptics")
         val VELOCITY_CURVE = stringPreferencesKey("velocity_curve")
         val CALIBRATION_MS = intPreferencesKey("calibration_ms")
@@ -115,6 +119,8 @@ class SettingsStore(private val context: Context) {
             autoAudioAdapt = prefs[Keys.AUTO_AUDIO_ADAPT] ?: true,
             autoSetupApplied = prefs[Keys.AUTO_SETUP_APPLIED] ?: false,
             autoSetupProfileLabel = prefs[Keys.AUTO_SETUP_LABEL] ?: "",
+            audioTierPref = prefs[Keys.AUDIO_TIER_PREF] ?: "auto",
+            audioFormatPref = prefs[Keys.AUDIO_FORMAT_PREF] ?: "auto",
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
             velocityCurve = VelocityCurve.fromId(prefs[Keys.VELOCITY_CURVE] ?: "linear"),
             calibrationMs = prefs[Keys.CALIBRATION_MS] ?: 0,
@@ -162,6 +168,14 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoAudioAdapt(enabled: Boolean) {
         context.pulseForgeDataStore.edit { it[Keys.AUTO_AUDIO_ADAPT] = enabled }
+    }
+
+    suspend fun setAudioTierPref(tierId: String) {
+        context.pulseForgeDataStore.edit { it[Keys.AUDIO_TIER_PREF] = tierId }
+    }
+
+    suspend fun setAudioFormatPref(formatId: String) {
+        context.pulseForgeDataStore.edit { it[Keys.AUDIO_FORMAT_PREF] = formatId }
     }
 
     suspend fun saveAutoSetupProfile(

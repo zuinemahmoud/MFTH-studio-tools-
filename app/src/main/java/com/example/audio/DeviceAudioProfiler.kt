@@ -31,6 +31,69 @@ enum class AudioStabilityTier(val id: String, val label: String) {
     ULTRA_SAFE("ultra_safe", "Ultra-stable"),
 }
 
+/**
+ * Niveau de performance / budget mémoire du moteur audio :
+ * - ECO_2GB : calibré pour téléphones Android à 2–3 Go RAM (zéro grésillement, PCM 16 bits sûr, 16 voix, FX compacts)
+ * - BALANCED : téléphones milieu de gamme (4–5 Go RAM, 24 voix)
+ * - HIGH : téléphones performants (6 Go+ RAM, 32 voix)
+ */
+enum class AudioPerformanceTier(
+    val id: String,
+    val label: String,
+    val maxDrumVoices: Int,
+    val maxSynthVoices: Int,
+    val compactBuffers: Boolean,
+    val defaultBurstMult: Int,
+    val defaultRingBufferFloor: Int,
+    val preferPcm16ByDefault: Boolean,
+) {
+    ECO_2GB(
+        id = "eco_2gb",
+        label = "Éco 2 Go",
+        maxDrumVoices = 16,
+        maxSynthVoices = 6,
+        compactBuffers = true,
+        defaultBurstMult = 10,
+        defaultRingBufferFloor = 4096,
+        preferPcm16ByDefault = true,
+    ),
+    BALANCED(
+        id = "balanced",
+        label = "Équilibré",
+        maxDrumVoices = 24,
+        maxSynthVoices = 8,
+        compactBuffers = false,
+        defaultBurstMult = 8,
+        defaultRingBufferFloor = 2048,
+        preferPcm16ByDefault = false,
+    ),
+    HIGH(
+        id = "high",
+        label = "Haute perf",
+        maxDrumVoices = 32,
+        maxSynthVoices = 8,
+        compactBuffers = false,
+        defaultBurstMult = 6,
+        defaultRingBufferFloor = 1024,
+        preferPcm16ByDefault = false,
+    );
+
+    companion object {
+        fun fromId(id: String): AudioPerformanceTier? = entries.firstOrNull { it.id == id }
+    }
+}
+
+/** Choix du format PCM de sortie (Auto choisit PCM 16 bits sûr sur les téléphones 2 Go RAM). */
+enum class AudioFormatPreference(val id: String, val label: String) {
+    AUTO("auto", "Auto"),
+    PCM16("pcm16", "PCM 16 (sûr)"),
+    FLOAT32("float32", "Float 32");
+
+    companion object {
+        fun fromId(id: String): AudioFormatPreference = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 /** Caractéristiques matérielles et audio mesurées sur le téléphone. */
 data class DeviceHardwareFacts(
     val manufacturer: String,
@@ -72,6 +135,7 @@ data class RecommendedAudioProfile(
     val reasons: List<String>,
     val facts: DeviceHardwareFacts,
     val benchmark: DspBenchmarkResult? = null,
+    val performanceTier: AudioPerformanceTier = AudioPerformanceTier.BALANCED,
 )
 
 /**
@@ -231,6 +295,21 @@ object DeviceAudioProfiler {
             m.contains("genymotion")
     }
 
+    /** Détermine le palier mémoire/CPU (spécialement calibré dès 2 Go de RAM). */
+    fun detectPerformanceTier(facts: DeviceHardwareFacts): AudioPerformanceTier = when {
+        facts.isLowRamDevice ||
+            facts.isEmulator ||
+            facts.totalRamMb <= 3200 ||
+            facts.maxHeapMb <= 192 ||
+            (facts.cpuCores <= 4 && facts.totalRamMb < 4200) ->
+            AudioPerformanceTier.ECO_2GB
+
+        facts.totalRamMb >= 5600 && facts.cpuCores >= 6 ->
+            AudioPerformanceTier.HIGH
+
+        else -> AudioPerformanceTier.BALANCED
+    }
+
     /**
      * Calcul pur et déterministe du profil optimal (testable unitairement sans Android).
      */
@@ -240,7 +319,11 @@ object DeviceAudioProfiler {
     ): RecommendedAudioProfile {
         val reasons = mutableListOf<String>()
         val floatUnsupported = facts.minFloatBufferFrames <= 0
+        val perfTier = detectPerformanceTier(facts)
 
+        if (perfTier == AudioPerformanceTier.ECO_2GB) {
+            reasons.add("Mode Éco 2 Go activé : PCM 16 bits ditherisé, 16 voix batterie, FX compacts.")
+        }
         if (floatUnsupported) {
             reasons.add("Float32 non signalé par le pilote : repli PCM 16 bits sécurisé.")
         }
@@ -345,17 +428,19 @@ object DeviceAudioProfiler {
                 "Profil Ultra-stable · $safeBufferFrames fr · Protection max (${burstMult}× bloc natif)"
         }
 
+        val preferPcm16 = floatUnsupported || perfTier.preferPcm16ByDefault || facts.isEmulator
         return RecommendedAudioProfile(
             tier = tier,
             bufferFrames = safeBufferFrames,
             lowLatencyMode = lowLatency,
             burstMultiplier = burstMult,
-            preferPcm16Fallback = floatUnsupported,
+            preferPcm16Fallback = preferPcm16,
             recommendedCalibrationMs = calMs,
             summary = summary,
             reasons = reasons.ifEmpty { listOf("Configuration standard optimisée pour cet appareil.") },
             facts = facts,
             benchmark = benchmark,
+            performanceTier = perfTier,
         )
     }
 

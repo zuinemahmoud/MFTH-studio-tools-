@@ -420,6 +420,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 var activeSettings = s
                 var initialProfile: RecommendedAudioProfile? = null
 
+                if (s.audioTierPref != "auto") {
+                    audioEngine.setPerformanceTierPref(s.audioTierPref)
+                }
+                if (s.audioFormatPref != "auto") {
+                    audioEngine.setAudioFormatPref(s.audioFormatPref)
+                }
                 if (!s.autoSetupApplied) {
                     val detected = withContext(Dispatchers.Default) {
                         runCatching { DeviceAudioProfiler.detectAndRecommend(app, withBenchmark = true) }.getOrNull()
@@ -442,6 +448,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 settingsStore.setCalibrationMs(targetCal)
                             }
                         }
+                        if (s.audioTierPref == "auto") {
+                            audioEngine.setPerformanceTierPref(detected.performanceTier.id)
+                        }
                         audioEngine.applyAudioProfile(
                             bufferFrames = detected.bufferFrames,
                             lowLatency = detected.lowLatencyMode,
@@ -455,7 +464,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             autoSetupProfileLabel = detected.tier.label,
                             calibrationMs = targetCal,
                         )
-                        _messages.tryEmit("Setup audio adapté automatiquement : ${detected.tier.label} (${detected.bufferFrames} fr).")
+                        _messages.tryEmit("Setup audio adapté : ${detected.performanceTier.label} · ${detected.tier.label} (${detected.bufferFrames} fr).")
                     } else {
                         audioEngine.applyAudioProfile(s.bufferFrames, s.lowLatencyMode, s.audioBurstMultiplier)
                     }
@@ -1213,6 +1222,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setAudioTierPref(tierId: String) {
+        viewModelScope.launch {
+            settingsStore.setAudioTierPref(tierId)
+            audioEngine.setPerformanceTierPref(tierId)
+            _uiState.update { it.copy(settings = it.settings.copy(audioTierPref = tierId)) }
+            val label = when (tierId) {
+                "eco_2gb" -> "Éco 2 Go (16 voix, PCM 16 sûr)"
+                "balanced" -> "Équilibré (24 voix)"
+                "high" -> "Haute perf (32 voix)"
+                else -> "Auto (détection appareil)"
+            }
+            _messages.tryEmit("Profil moteur : $label")
+        }
+    }
+
+    fun setAudioFormatPref(formatId: String) {
+        viewModelScope.launch {
+            settingsStore.setAudioFormatPref(formatId)
+            audioEngine.setAudioFormatPref(formatId)
+            _uiState.update { it.copy(settings = it.settings.copy(audioFormatPref = formatId)) }
+            val label = when (formatId) {
+                "pcm16" -> "PCM 16 bits ditherisé (recommandé 2 Go)"
+                "float32" -> "PCM Float 32"
+                else -> "Auto"
+            }
+            _messages.tryEmit("Format audio : $label")
+        }
+    }
+
+    fun buildAudioDebugReport(): String {
+        val st = audioStats.value
+        val s = _uiState.value.settings
+        return buildString {
+            appendLine("=== PulseForge Audio Diagnostic ===")
+            appendLine("Tier actif : ${st.performanceTierLabel} (pref=${s.audioTierPref}, eco=${st.isEcoMode})")
+            appendLine("Format : ${st.activeFormatLabel} (pref=${s.audioFormatPref})")
+            appendLine("Route : ${st.outputRouteLabel}")
+            appendLine("SR / Buffer / Burst : ${st.sampleRate} Hz / ${st.bufferFrames} fr / ${st.nativeBurstFrames} fr (${st.activeBurstMultiplier}x)")
+            appendLine("Latence est. : ${"%.1f".format(st.estimatedLatencyMs)} ms")
+            appendLine("Charge DSP : ${"%.1f".format(st.cpuLoadPercent)}%")
+            appendLine("Voix : ${st.activeVoices} / ${st.maxVoices}")
+            appendLine("Underruns : ${st.underrunCount} (autoGrow=${st.autoBufferGrowCount}, autoAdapt=${st.autoAdaptationCount})")
+            appendLine("CLIP : ${st.isClipping} · Focus : ${st.hasAudioFocus}")
+            appendLine("RAM App : ${st.usedMemoryMb} / ${st.maxMemoryMb} Mo · FX RAM : ${st.fxBufferKb} Ko")
+            if (st.lastAdaptationReason.isNotBlank()) {
+                appendLine("Dernière adaptation : ${st.lastAdaptationReason}")
+            }
+        }
+    }
+
     fun runAutoAudioDetection(applyResult: Boolean = true) {
         if (_uiState.value.isAnalyzingAudio) return
         _uiState.update { it.copy(isAnalyzingAudio = true) }
@@ -1237,6 +1296,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     audioEngine.clearClipIndicator()
                     audioEngine.resetUnderrunCounter()
+                    audioEngine.setPerformanceTierPref(profile.performanceTier.id)
+                    if (profile.preferPcm16Fallback) {
+                        audioEngine.setAudioFormatPref("pcm16")
+                    }
                     audioEngine.applyAudioProfile(
                         bufferFrames = profile.bufferFrames,
                         lowLatency = profile.lowLatencyMode,
@@ -1253,6 +1316,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 autoSetupApplied = true,
                                 autoSetupProfileLabel = profile.tier.label,
                                 calibrationMs = targetCal,
+                                audioTierPref = profile.performanceTier.id,
+                                audioFormatPref = if (profile.preferPcm16Fallback) "pcm16" else it.settings.audioFormatPref,
                             ),
                         )
                     }
@@ -2417,17 +2482,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val curSettings = _uiState.value.settings
         val curBuf = curSettings.bufferFrames
         val curMult = curSettings.audioBurstMultiplier
-        if (currentStats.underrunCount >= 3 && (curSettings.lowLatencyMode || curBuf < 1024 || curMult < 8)) {
+        if (currentStats.underrunCount >= 2 && (curSettings.lowLatencyMode || curBuf < 1024 || curMult < 10 || !currentStats.isEcoMode)) {
             val safeBuf = maxOf(curBuf, 1024).coerceAtMost(2048)
-            val safeMult = maxOf(curMult, 8).coerceAtMost(12)
+            val safeMult = maxOf(curMult, 10).coerceAtMost(12)
+            audioEngine.setPerformanceTierPref("eco_2gb")
+            audioEngine.setAudioFormatPref("pcm16")
             audioEngine.applyAudioProfile(bufferFrames = safeBuf, lowLatency = false, burstMultiplier = safeMult)
             viewModelScope.launch {
                 runCatching {
+                    settingsStore.setAudioTierPref("eco_2gb")
+                    settingsStore.setAudioFormatPref("pcm16")
                     settingsStore.saveAutoSetupProfile(
                         bufferFrames = safeBuf,
                         lowLatencyMode = false,
                         burstMultiplier = safeMult,
-                        profileLabel = "Stabilisé",
+                        profileLabel = "Stabilisé 2 Go",
                     )
                 }
             }
@@ -2437,6 +2506,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         bufferFrames = safeBuf,
                         lowLatencyMode = false,
                         audioBurstMultiplier = safeMult,
+                        audioTierPref = "eco_2gb",
+                        audioFormatPref = "pcm16",
                         autoSetupApplied = true,
                         autoSetupProfileLabel = "Stabilisé",
                     ),
@@ -2455,6 +2526,177 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             enrichWithContext = true,
             overrideMode = action.recommendedMode,
         )
+    }
+
+    /**
+     * Génère une variation ou un fill IA en direct ciblé uniquement sur les pistes actives
+     * (ou la piste sélectionnée), avec secours musical local si l'IA distante ne renvoie pas
+     * de pas exploitables. Respecte le verrou Manuel de la batterie.
+     */
+    fun generateSequencerAiVariation(
+        mode: com.example.ai.SeqAiMode,
+        scope: com.example.ai.SeqAiScope,
+        intensity: com.example.ai.SeqAiIntensity,
+    ) {
+        val state = _uiState.value
+        if (com.example.ai.TrackAiLock.DRUMS in state.aiLockedTracks) {
+            _messages.tryEmit("Batterie verrouillée en Manuel : déverrouille-la pour générer.")
+            return
+        }
+        val proj = state.project
+        val pat = proj.activePattern ?: return
+        val targetPads = com.example.ai.SequencerAiGenerator.resolveTargetPads(
+            pattern = pat,
+            pads = proj.pads,
+            scope = scope,
+            selectedPadIndex = state.selectedPadIndex,
+        )
+        val prompt = com.example.ai.SequencerAiGenerator.buildPrompt(
+            pattern = pat,
+            pads = proj.pads,
+            targetPadIndices = targetPads,
+            mode = mode,
+            intensity = intensity,
+            bpm = proj.bpm,
+            swingPercent = proj.swingPercent,
+            kitType = proj.kitType,
+        )
+        val ctx = StudioAiContext(
+            bpm = proj.bpm,
+            swingPercent = proj.swingPercent,
+            kitId = proj.kitType.id,
+            rootNote = proj.bassParams.rootNote,
+            scaleId = proj.bassParams.scale.id,
+            bassPresetId = proj.bassParams.presetId,
+            synthPresetId = proj.synthParams.presetId,
+            patternLengthSteps = pat.safeLength,
+            librarySamplesSummary = emptyList(),
+            controlMode = state.aiControlMode,
+        )
+        val cfg = currentAiConfig().copy(microScoreMode = MicroScoreMode.GROOVE_FAST)
+        val targetSet = targetPads.toSet()
+
+        aiGenerationJob?.cancel()
+        _uiState.update { it.copy(isAiBusy = true) }
+        aiGenerationJob = viewModelScope.launch {
+            try {
+                val result = aiEngine.generatePlan(prompt, ctx, cfg)
+                val latestProj = _uiState.value.project
+                val scoped = if (result.errorMessage == null && !result.usedFallback) {
+                    com.example.ai.SequencerAiGenerator.applyScopedAiActions(
+                        project = latestProj,
+                        actions = result.actions,
+                        targetPadIndices = targetSet,
+                        allowClearTrack = mode == com.example.ai.SeqAiMode.REBUILD,
+                    )
+                } else {
+                    com.example.ai.ScopedApplyResult(latestProj, 0)
+                }
+
+                if (scoped.appliedChanges > 0) {
+                    commitProjectChange("IA ${mode.label} (${targetPads.size} pistes)") {
+                        scoped.project
+                    }
+                    val item = AiHistoryItem(
+                        id = UUID.randomUUID().toString(),
+                        prompt = "Séquenceur · ${mode.label} (${scope.label}, ${intensity.label})",
+                        summary = "${scoped.appliedChanges} pas mis à jour sur ${targetPads.size} piste(s).",
+                        actionCount = scoped.appliedChanges,
+                        sourceLabel = result.sourceLabel,
+                        usedFallback = false,
+                        applied = true,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isAiBusy = false,
+                            aiHistory = listOf(item) + it.aiHistory.take(29),
+                        )
+                    }
+                    _messages.tryEmit("IA (${result.sourceLabel}) : ${mode.label} appliqué (${scoped.appliedChanges} pas).")
+                } else {
+                    val fallback = com.example.ai.SequencerAiGenerator.applyLocalFallbackVariation(
+                        project = latestProj,
+                        targetPadIndices = targetPads,
+                        mode = mode,
+                        intensity = intensity,
+                    )
+                    if (fallback.appliedChanges > 0) {
+                        commitProjectChange("${mode.label} local (${targetPads.size} pistes)") {
+                            fallback.project
+                        }
+                    }
+                    val item = AiHistoryItem(
+                        id = UUID.randomUUID().toString(),
+                        prompt = "Séquenceur · ${mode.label} (${scope.label}, ${intensity.label})",
+                        summary = "${fallback.appliedChanges} pas modifiés (secours local).",
+                        actionCount = fallback.appliedChanges,
+                        sourceLabel = "Secours local",
+                        usedFallback = true,
+                        applied = fallback.appliedChanges > 0,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isAiBusy = false,
+                            aiHistory = listOf(item) + it.aiHistory.take(29),
+                        )
+                    }
+                    _messages.tryEmit("${mode.label} appliqué en local (${fallback.appliedChanges} pas, Undo disponible).")
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(isAiBusy = false) }
+                throw e
+            } catch (t: Throwable) {
+                AppErrorLog.warn("SequencerAI", "Fallback local après erreur IA : ${t.message}")
+                val fallback = com.example.ai.SequencerAiGenerator.applyLocalFallbackVariation(
+                    project = _uiState.value.project,
+                    targetPadIndices = targetPads,
+                    mode = mode,
+                    intensity = intensity,
+                )
+                if (fallback.appliedChanges > 0) {
+                    commitProjectChange("${mode.label} local (${targetPads.size} pistes)") {
+                        fallback.project
+                    }
+                }
+                _uiState.update { it.copy(isAiBusy = false) }
+                _messages.tryEmit("${mode.label} appliqué en mode local (${fallback.appliedChanges} pas).")
+            }
+        }
+    }
+
+    /** Variation ou fill 100 % local à latence nulle pour le jeu live. */
+    fun generateSequencerInstantVariation(
+        mode: com.example.ai.SeqAiMode,
+        scope: com.example.ai.SeqAiScope,
+        intensity: com.example.ai.SeqAiIntensity,
+    ) {
+        val state = _uiState.value
+        if (com.example.ai.TrackAiLock.DRUMS in state.aiLockedTracks) {
+            _messages.tryEmit("Batterie verrouillée en Manuel : déverrouille-la pour générer.")
+            return
+        }
+        val proj = state.project
+        val pat = proj.activePattern ?: return
+        val targetPads = com.example.ai.SequencerAiGenerator.resolveTargetPads(
+            pattern = pat,
+            pads = proj.pads,
+            scope = scope,
+            selectedPadIndex = state.selectedPadIndex,
+        )
+        val result = com.example.ai.SequencerAiGenerator.applyLocalFallbackVariation(
+            project = proj,
+            targetPadIndices = targetPads,
+            mode = mode,
+            intensity = intensity,
+        )
+        if (result.appliedChanges > 0) {
+            commitProjectChange("${mode.label} express (${targetPads.size} pistes)") {
+                result.project
+            }
+            _messages.tryEmit("${mode.label} express : ${result.appliedChanges} pas sur ${targetPads.size} piste(s).")
+        } else {
+            _messages.tryEmit("Aucune modification appliquée sur les pistes sélectionnées.")
+        }
     }
 
     fun setShowAiQuickSheet(show: Boolean) {
