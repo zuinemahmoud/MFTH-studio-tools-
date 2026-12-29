@@ -51,6 +51,9 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Icon
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.isActive
 import com.example.ai.AiQuickAction
@@ -60,11 +63,13 @@ import com.example.instruments.FilterMode
 import com.example.instruments.ModDest
 import com.example.instruments.ModSlot
 import com.example.instruments.ModSource
+import com.example.instruments.SynthChordProgression
 import com.example.instruments.SynthInputMode
 import com.example.instruments.SynthParams
 import com.example.instruments.SynthPattern
 import com.example.instruments.SynthPreset
 import com.example.instruments.WaveType
+import com.example.instruments.synthChordProgressions
 import com.example.music.MusicTheory
 import com.example.music.MusicalScale
 import com.example.ui.components.StudioKnob
@@ -94,6 +99,7 @@ fun SynthScreen(
     onToggleAiLock: (TrackAiLock) -> Unit = {},
     onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
     onOpenAiQuickSheet: () -> Unit = {},
+    onApplyChordProgression: ((SynthChordProgression) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -403,22 +409,115 @@ fun SynthScreen(
             }
         }
 
-        // Progression d'accords (16 pas) dessinée sur un seul Canvas
-        SynthChordStripCanvas(
-            pattern = pattern,
-            romanDegrees = romanDegrees,
-            currentStep = currentStep,
-            isPlaying = isPlaying,
-            exactStepProvider = exactStepProvider,
-            accent = accent,
-            onTapStep = { s ->
-                val st = pattern.stepAt(s)
-                if (st.active) onToggleStep(s) else onSetStepDegree(s, (s / 4) % 7)
-            },
+        // Presets de progressions d'accords verrouillées sur la gamme active
+        val rootLabel = MusicTheory.ROOT_NAMES[Math.floorMod(params.rootNote, 12)]
+        val activeProgressionId = remember(pattern) {
+            val activeHits = pattern.steps
+                .filter { it.index < pattern.safeLength && it.active }
+                .map { it.index to it.chordDegree }
+            synthChordProgressions.firstOrNull { prog ->
+                prog.hits.map { it.stepIndex to it.degree } == activeHits
+            }?.id
+        }
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(42.dp),
-        )
+                .clip(RoundedCornerShape(10.dp))
+                .background(tokens.surface)
+                .border(1.dp, tokens.border, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Progressions en 1 geste",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Surface(
+                    color = tokens.accentSuccess.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .border(1.dp, tokens.accentSuccess.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                        .testTag("synth_scale_lock_badge"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = "Gamme verrouillée",
+                            tint = tokens.accentSuccess,
+                            modifier = Modifier.height(12.dp),
+                        )
+                        Text(
+                            text = "$rootLabel ${params.scale.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accentSuccess,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                synthChordProgressions.forEach { prog ->
+                    val isSelected = activeProgressionId == prog.id
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            if (onApplyChordProgression != null) {
+                                onApplyChordProgression(prog)
+                            } else {
+                                prog.hits.forEach { onSetStepDegree(it.stepIndex, it.degree) }
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = "${prog.label} · ${prog.romanSummary}",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accent.copy(alpha = 0.25f),
+                            selectedLabelColor = accent,
+                        ),
+                        modifier = Modifier.testTag("synth_progression_${prog.id}"),
+                    )
+                }
+            }
+
+            // Progression d'accords (16 pas) dessinée sur un seul Canvas
+            SynthChordStripCanvas(
+                pattern = pattern,
+                romanDegrees = romanDegrees,
+                currentStep = currentStep,
+                isPlaying = isPlaying,
+                exactStepProvider = exactStepProvider,
+                accent = accent,
+                onTapStep = { s ->
+                    val st = pattern.stepAt(s)
+                    if (st.active) onToggleStep(s) else onSetStepDegree(s, (s / 4) % 7)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            )
+        }
 
         // Modes de jeu : Accords / Gamme / Clavier
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -348,7 +348,8 @@ class BusFxChainProcessor(
 
                 FxType.SIDECHAIN -> {
                     val depth = p1.coerceIn(0f, 1f)
-                    val gain = (1f - sidechainEnv * depth).coerceIn(0.05f, 1f)
+                    val shaped = shapeSidechainEnv(sidechainEnv, p2)
+                    val gain = (1f - shaped * depth).coerceIn(0.05f, 1f)
                     wl = l * gain
                     wr = r * gain
                 }

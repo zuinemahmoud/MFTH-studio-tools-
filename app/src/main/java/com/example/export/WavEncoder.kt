@@ -63,7 +63,7 @@ object WavEncoder {
     fun renderProjectToWav(
         project: ProjectState,
         output: OutputStream,
-        sampleRate: Int = 44100,
+        sampleRate: Int = 48000,
         bitDepth: WavBitDepth = WavBitDepth.PCM_16,
         stem: ExportStem = ExportStem.MASTER,
         scope: ExportScope = ExportScope.ACTIVE_PATTERN,
@@ -331,7 +331,7 @@ object WavEncoder {
         project: ProjectState,
         output: OutputStream,
         baseName: String,
-        sampleRate: Int = 44100,
+        sampleRate: Int = 48000,
         bitDepth: WavBitDepth = WavBitDepth.PCM_16,
         scope: ExportScope = ExportScope.ACTIVE_PATTERN,
         repeatCount: Int = 1,

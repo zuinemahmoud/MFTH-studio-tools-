@@ -3,11 +3,13 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +29,8 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -48,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.composer.StylePack
 import com.example.composer.StyleTemplate
 import com.example.composer.StyleTemplates
 import com.example.music.MusicTheory
@@ -68,6 +73,8 @@ fun CreateScreen(
 ) {
     val tokens = PulseForgeTheme.tokens
     var autoPlay by rememberSaveable { mutableStateOf(true) }
+    var selectedPack by rememberSaveable { mutableStateOf(StylePack.ALL) }
+    val visibleStyles = StyleTemplates.filterByPack(selectedPack)
 
     val cardAccents = listOf(
         tokens.accentSecondary,
@@ -119,7 +126,7 @@ fun CreateScreen(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "12 styles complets · Kits, basse, synthé & FX",
+                                text = "${StyleTemplates.allStyles.size} styles · ${StylePack.entries.size - 1} packs prêts à jouer",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.textSecondary,
                             )
@@ -221,7 +228,35 @@ fun CreateScreen(
             }
         }
 
-        itemsIndexed(StyleTemplates.allStyles, key = { _, style -> style.id }) { index, style ->
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                StylePack.entries.forEach { pack ->
+                    val count = StyleTemplates.filterByPack(pack).size
+                    FilterChip(
+                        selected = selectedPack == pack,
+                        onClick = { selectedPack = pack },
+                        label = {
+                            Text(
+                                text = "${pack.label} ($count)",
+                                maxLines = 1,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.22f),
+                            selectedLabelColor = tokens.accentPrimary,
+                        ),
+                        modifier = Modifier.testTag("create_pack_${pack.id}"),
+                    )
+                }
+            }
+        }
+
+        itemsIndexed(visibleStyles, key = { _, style -> style.id }) { index, style ->
             val accent = cardAccents[index % cardAccents.size]
             val selected = activeStyleId == style.id
             StyleTemplateCard(

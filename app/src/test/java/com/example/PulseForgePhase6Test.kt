@@ -32,8 +32,17 @@ class PulseForgePhase6Test {
     @Test
     fun allTwelveStyles_haveUniqueIdsAndValidRanges() {
         val styles = StyleTemplates.allStyles
-        assertEquals(12, styles.size)
-        assertEquals(12, styles.map { it.id }.toSet().size)
+        assertEquals(18, styles.size)
+        assertEquals(18, styles.map { it.id }.toSet().size)
+        listOf(
+            com.example.composer.StylePack.CLUB,
+            com.example.composer.StylePack.URBAN,
+            com.example.composer.StylePack.SUN,
+            com.example.composer.StylePack.CHILL,
+        ).forEach { pack ->
+            val inPack = StyleTemplates.filterByPack(pack)
+            assertTrue("Pack ${pack.id} doit contenir au moins 4 styles", inPack.size >= 4)
+        }
         styles.forEach { style ->
             assertTrue("BPM invalide pour ${style.id}", style.bpm in 40..240)
             assertTrue("Swing invalide pour ${style.id}", style.swingPercent in 50..75)

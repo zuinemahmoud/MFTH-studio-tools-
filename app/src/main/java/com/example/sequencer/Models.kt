@@ -136,6 +136,21 @@ data class PadParams(
     val totalPitchCents: Float get() = pitchSemitones * 100f + pitchCents
 }
 
+data class PadTrimPreset(
+    val id: String,
+    val label: String,
+    val start: Float,
+    val end: Float,
+)
+
+val padTrimPresets: List<PadTrimPreset> = listOf(
+    PadTrimPreset(id = "full", label = "Complet", start = 0f, end = 1f),
+    PadTrimPreset(id = "attack", label = "Attaque", start = 0f, end = 0.45f),
+    PadTrimPreset(id = "body", label = "Corps", start = 0.12f, end = 0.75f),
+    PadTrimPreset(id = "tail", label = "Queue", start = 0.35f, end = 1f),
+    PadTrimPreset(id = "tight", label = "Fin serré", start = 0f, end = 0.25f),
+)
+
 data class StepData(
     val index: Int,
     val active: Boolean = false,

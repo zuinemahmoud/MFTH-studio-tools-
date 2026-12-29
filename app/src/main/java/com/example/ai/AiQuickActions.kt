@@ -185,6 +185,30 @@ object AiQuickActionsCatalog {
             category = AiActionCategory.LIVE,
             recommendedMode = MicroScoreMode.COMPACT_SCORE,
         ),
+        AiQuickAction(
+            id = "rhythm_pad_fill",
+            label = "Fill & Rolls pads",
+            subtitle = "Transitions & vélocités vivantes",
+            prompt = "Ajoute des fills de percussions, des roulements expressifs et des accents dynamiques sur les 4 derniers pas",
+            category = AiActionCategory.RHYTHM,
+            recommendedMode = MicroScoreMode.GROOVE_FAST,
+        ),
+        AiQuickAction(
+            id = "melody_scale_lock",
+            label = "Accords en gamme",
+            subtitle = "Harmonie verrouillée & fluide",
+            prompt = "Compose une progression d'accords riche et cohérente strictement verrouillée sur la gamme active",
+            category = AiActionCategory.MELODY,
+            recommendedMode = MicroScoreMode.MELODY_CHORDS,
+        ),
+        AiQuickAction(
+            id = "mix_sidechain_pump",
+            label = "Sidechain expressif",
+            subtitle = "Pompe club & ouverture de filtre",
+            prompt = "Renforce le sidechain basse/synthé calé sur le kick avec un filtre plus ouvert et un mix Master équilibré",
+            category = AiActionCategory.MIX_FX,
+            recommendedMode = MicroScoreMode.COMPACT_SCORE,
+        ),
     )
 
     fun filterByCategory(category: AiActionCategory): List<AiQuickAction> =

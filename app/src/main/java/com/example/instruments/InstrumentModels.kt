@@ -321,3 +321,107 @@ fun createStarterSynthPattern(): SynthPattern {
     steps[12] = SynthStep(index = 12, active = true, chordDegree = 4, isChord = true, velocity = 0.70f, gateSteps = 3.5f)
     return SynthPattern(lengthSteps = 16, steps = steps)
 }
+
+data class SynthChordHit(
+    val stepIndex: Int,
+    val degree: Int,
+    val isChord: Boolean = true,
+    val velocity: Float = 0.76f,
+    val gateSteps: Float = 3.8f,
+)
+
+data class SynthChordProgression(
+    val id: String,
+    val label: String,
+    val romanSummary: String,
+    val hits: List<SynthChordHit>,
+) {
+    fun toPattern(lengthSteps: Int = 16): SynthPattern {
+        val safeLen = lengthSteps.coerceIn(MIN_STEPS, MAX_STEPS)
+        val steps = MutableList(MAX_STEPS) { SynthStep(index = it) }
+        hits.forEach { hit ->
+            if (hit.stepIndex in 0 until safeLen) {
+                steps[hit.stepIndex] = SynthStep(
+                    index = hit.stepIndex,
+                    active = true,
+                    chordDegree = hit.degree.coerceIn(0, 6),
+                    isChord = hit.isChord,
+                    velocity = hit.velocity.coerceIn(0.1f, 1f),
+                    gateSteps = hit.gateSteps.coerceIn(0.25f, 8f),
+                )
+            }
+        }
+        return SynthPattern(lengthSteps = safeLen, steps = steps)
+    }
+}
+
+val synthChordProgressions: List<SynthChordProgression> = listOf(
+    SynthChordProgression(
+        id = "pop_classic",
+        label = "Pop",
+        romanSummary = "I–V–vi–IV",
+        hits = listOf(
+            SynthChordHit(0, 0, velocity = 0.78f, gateSteps = 3.8f),
+            SynthChordHit(4, 4, velocity = 0.74f, gateSteps = 3.8f),
+            SynthChordHit(8, 5, velocity = 0.76f, gateSteps = 3.8f),
+            SynthChordHit(12, 3, velocity = 0.72f, gateSteps = 3.8f),
+        ),
+    ),
+    SynthChordProgression(
+        id = "deep_house",
+        label = "Deep House",
+        romanSummary = "i–VI–III–VII",
+        hits = listOf(
+            SynthChordHit(0, 0, velocity = 0.80f, gateSteps = 3.5f),
+            SynthChordHit(4, 5, velocity = 0.70f, gateSteps = 3.5f),
+            SynthChordHit(8, 2, velocity = 0.76f, gateSteps = 3.5f),
+            SynthChordHit(12, 6, velocity = 0.72f, gateSteps = 3.5f),
+        ),
+    ),
+    SynthChordProgression(
+        id = "trap_dark",
+        label = "Trap Sombre",
+        romanSummary = "i–II–i–V",
+        hits = listOf(
+            SynthChordHit(0, 0, velocity = 0.82f, gateSteps = 3.8f),
+            SynthChordHit(4, 1, velocity = 0.70f, gateSteps = 3.2f),
+            SynthChordHit(8, 0, velocity = 0.78f, gateSteps = 3.5f),
+            SynthChordHit(12, 4, velocity = 0.74f, gateSteps = 3.8f),
+        ),
+    ),
+    SynthChordProgression(
+        id = "lofi_jazz",
+        label = "Lo-Fi",
+        romanSummary = "ii–V–I–VI",
+        hits = listOf(
+            SynthChordHit(0, 1, velocity = 0.68f, gateSteps = 3.9f),
+            SynthChordHit(4, 4, velocity = 0.66f, gateSteps = 3.9f),
+            SynthChordHit(8, 0, velocity = 0.72f, gateSteps = 3.9f),
+            SynthChordHit(12, 5, velocity = 0.64f, gateSteps = 3.9f),
+        ),
+    ),
+    SynthChordProgression(
+        id = "club_hypno",
+        label = "Club Hypno",
+        romanSummary = "i–iv–v–i",
+        hits = listOf(
+            SynthChordHit(0, 0, velocity = 0.82f, gateSteps = 2.5f),
+            SynthChordHit(3, 0, velocity = 0.60f, gateSteps = 1.5f),
+            SynthChordHit(6, 3, velocity = 0.78f, gateSteps = 2.5f),
+            SynthChordHit(10, 4, velocity = 0.76f, gateSteps = 2.5f),
+            SynthChordHit(14, 0, velocity = 0.70f, gateSteps = 1.8f),
+        ),
+    ),
+    SynthChordProgression(
+        id = "oriental",
+        label = "Oriental",
+        romanSummary = "i–II–III–iv",
+        hits = listOf(
+            SynthChordHit(0, 0, velocity = 0.80f, gateSteps = 3.8f),
+            SynthChordHit(4, 1, velocity = 0.74f, gateSteps = 3.5f),
+            SynthChordHit(8, 2, velocity = 0.76f, gateSteps = 3.5f),
+            SynthChordHit(12, 3, velocity = 0.72f, gateSteps = 3.8f),
+        ),
+    ),
+)
+

@@ -187,6 +187,12 @@
     <string name="diag_output_route">Sortie</string>
     <string name="diag_adapt_count">Adaptations auto</string>
     <string name="diag_benchmark_label">Benchmark DSP</string>
+    <string name="diag_health_clean">Signal propre · 0 décrochage</string>
+    <string name="diag_health_clip">Saturation détectée (CLIP)</string>
+    <string name="diag_health_underruns">Décrochages détectés (%1$d)</string>
+    <string name="diag_health_high_load">Charge DSP élevée (%1$d%%)</string>
+    <string name="diag_health_adapted">Tampon adapté automatiquement</string>
+    <string name="diag_clear_clip">Effacer CLIP</string>
 
     <!-- Tutoriel rapide / Aide -->
     <string name="guide_title">Démarrage rapide (60s)</string>

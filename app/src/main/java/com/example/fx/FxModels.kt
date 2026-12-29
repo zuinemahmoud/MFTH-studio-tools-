@@ -221,3 +221,67 @@ fun defaultMacros(): List<MacroSlot> = listOf(
     MacroSlot(6, "Volume Synth", "mixer.synth.volume", 0.62f),
     MacroSlot(7, "Master Gain", "master.gain", 0.74f),
 )
+
+data class SidechainQuickPreset(
+    val id: String,
+    val label: String,
+    val bypass: Boolean,
+    val mix: Float,
+    val depth: Float,
+    val release: Float,
+)
+
+val sidechainQuickPresets: List<SidechainQuickPreset> = listOf(
+    SidechainQuickPreset(id = "off", label = "Off", bypass = true, mix = 0f, depth = 0f, release = 0.35f),
+    SidechainQuickPreset(id = "soft", label = "Doux", bypass = false, mix = 0.38f, depth = 0.38f, release = 0.28f),
+    SidechainQuickPreset(id = "club", label = "Club", bypass = false, mix = 0.78f, depth = 0.72f, release = 0.50f),
+    SidechainQuickPreset(id = "extreme", label = "Extrême", bypass = false, mix = 1.0f, depth = 0.96f, release = 0.80f),
+)
+
+/**
+ * Façonne l'enveloppe sidechain (0..1) avec le paramètre de relâche (0..1) :
+ * - 0.0 = remontée rapide (curve x²)
+ * - 0.5 = linéaire (enveloppe brute)
+ * - 1.0 = pompage prolongé (curve 1 - (1-x)²)
+ * Zéro allocation et borné dans [0, 1].
+ */
+fun shapeSidechainEnv(env: Float, releaseParam: Float): Float {
+    val e = env.coerceIn(0f, 1f)
+    val r = releaseParam.coerceIn(0f, 1f)
+    return if (r <= 0.5f) {
+        val t = r * 2f
+        val fast = e * e
+        fast + (e - fast) * t
+    } else {
+        val t = (r - 0.5f) * 2f
+        val inv = 1f - e
+        val slow = 1f - inv * inv
+        e + (slow - e) * t
+    }.coerceIn(0f, 1f)
+}
+
+/**
+ * Gain résultant (0.05..1.0) pour la courbe visuelle de ducking sur une phase normalisée de temps (0..1).
+ */
+fun sidechainGainAtPhase(
+    phaseInBeat: Float,
+    depth: Float,
+    release: Float,
+    mix: Float,
+    bypass: Boolean,
+): Float {
+    if (bypass) return 1f
+    val p = phaseInBeat.coerceIn(0f, 1f)
+    val attackPortion = 0.05f
+    val baseEnv = if (p < attackPortion) {
+        p / attackPortion
+    } else {
+        val decayT = (p - attackPortion) / (1f - attackPortion)
+        kotlin.math.exp(-decayT * 3.8f)
+    }
+    val shaped = shapeSidechainEnv(baseEnv, release)
+    val wetGain = (1f - shaped * depth.coerceIn(0f, 1f)).coerceIn(0.05f, 1f)
+    val m = mix.coerceIn(0f, 1f)
+    return (1f - m + m * wetGain).coerceIn(0.05f, 1f)
+}
+

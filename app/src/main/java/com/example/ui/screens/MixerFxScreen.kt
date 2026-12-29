@@ -46,8 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,11 +66,14 @@ import com.example.fx.FxType
 import com.example.fx.MacroSlot
 import com.example.fx.MixerBus
 import com.example.fx.MixerChannel
+import com.example.fx.sidechainGainAtPhase
+import com.example.fx.sidechainQuickPresets
 import com.example.ui.components.SpectrumEqVisualizer
 import com.example.ui.components.StudioKnob
 import com.example.ui.components.TrackAiControlStrip
 import com.example.ui.theme.PulseForgeTheme
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -257,24 +264,89 @@ fun MixerFxScreen(
                                     )
                                 }
 
-                                // Presets effet
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                ) {
-                                    slot.type.presets.forEachIndexed { pIdx, triple ->
-                                        FilterChip(
-                                            selected = slot.presetIndex == pIdx,
-                                            onClick = {
-                                                onUpdateFxSlot(selectedBus, idx) {
-                                                    it.copy(p1 = triple.second, p2 = triple.third, presetIndex = pIdx, bypass = false)
-                                                }
-                                            },
-                                            label = { Text(triple.first, style = MaterialTheme.typography.labelSmall) },
-                                        )
+                                // Presets effet (ou presets rapides + courbe visuelle dédiés au Sidechain)
+                                if (slot.type == FxType.SIDECHAIN) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    ) {
+                                        sidechainQuickPresets.forEach { preset ->
+                                            val isSelected = if (preset.bypass) {
+                                                slot.bypass
+                                            } else {
+                                                !slot.bypass &&
+                                                    abs(slot.mix - preset.mix) < 0.04f &&
+                                                    abs(slot.p1 - preset.depth) < 0.04f &&
+                                                    abs(slot.p2 - preset.release) < 0.04f
+                                            }
+                                            FilterChip(
+                                                selected = isSelected,
+                                                onClick = {
+                                                    onUpdateFxSlot(selectedBus, idx) {
+                                                        it.copy(
+                                                            bypass = preset.bypass,
+                                                            mix = if (preset.bypass) it.mix else preset.mix,
+                                                            p1 = if (preset.bypass) it.p1 else preset.depth,
+                                                            p2 = if (preset.bypass) it.p2 else preset.release,
+                                                        )
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        preset.label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                    )
+                                                },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = if (preset.bypass) {
+                                                        tokens.surfaceHighest
+                                                    } else {
+                                                        tokens.accentSecondary.copy(alpha = 0.25f)
+                                                    },
+                                                    selectedLabelColor = if (preset.bypass) {
+                                                        tokens.textSecondary
+                                                    } else {
+                                                        tokens.accentSecondary
+                                                    },
+                                                ),
+                                                modifier = Modifier.testTag("sidechain_preset_${preset.id}"),
+                                            )
+                                        }
+                                        TextButton(onClick = { pickingFxSlot = selectedBus to idx }) {
+                                            Text("Changer FX", color = tokens.accentWarning)
+                                        }
                                     }
-                                    TextButton(onClick = { pickingFxSlot = selectedBus to idx }) {
-                                        Text("Changer FX", color = tokens.accentWarning)
+                                    SidechainDuckCurve(
+                                        depth = slot.p1,
+                                        release = slot.p2,
+                                        mix = slot.mix,
+                                        bypass = slot.bypass,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(64.dp)
+                                            .testTag("sidechain_curve_canvas"),
+                                    )
+                                } else {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    ) {
+                                        slot.type.presets.forEachIndexed { pIdx, triple ->
+                                            FilterChip(
+                                                selected = slot.presetIndex == pIdx,
+                                                onClick = {
+                                                    onUpdateFxSlot(selectedBus, idx) {
+                                                        it.copy(p1 = triple.second, p2 = triple.third, presetIndex = pIdx, bypass = false)
+                                                    }
+                                                },
+                                                label = { Text(triple.first, style = MaterialTheme.typography.labelSmall) },
+                                            )
+                                        }
+                                        TextButton(onClick = { pickingFxSlot = selectedBus to idx }) {
+                                            Text("Changer FX", color = tokens.accentWarning)
+                                        }
                                     }
                                 }
 
@@ -552,3 +624,94 @@ private fun MixerStripCard(
         }
     }
 }
+
+@Composable
+private fun SidechainDuckCurve(
+    depth: Float,
+    release: Float,
+    mix: Float,
+    bypass: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = PulseForgeTheme.tokens
+    val strokeColor = if (bypass) tokens.textMuted else tokens.accentSecondary
+    val fillStart = if (bypass) tokens.textMuted.copy(alpha = 0.08f) else tokens.accentSecondary.copy(alpha = 0.28f)
+    val fillEnd = tokens.background.copy(alpha = 0.02f)
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(tokens.surface)
+            .border(1.dp, if (bypass) tokens.border else strokeColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val padTop = 4.dp.toPx()
+            val padBottom = 4.dp.toPx()
+            val drawH = (h - padTop - padBottom).coerceAtLeast(1f)
+            val beats = 2
+            val samples = 72
+
+            // Lignes de repère 0dB / -50% / repère temps
+            drawLine(
+                color = tokens.border.copy(alpha = 0.55f),
+                start = Offset(0f, padTop),
+                end = Offset(w, padTop),
+                strokeWidth = 1.dp.toPx(),
+            )
+            drawLine(
+                color = tokens.border.copy(alpha = 0.45f),
+                start = Offset(w * 0.5f, 0f),
+                end = Offset(w * 0.5f, h),
+                strokeWidth = 1.dp.toPx(),
+            )
+            drawLine(
+                color = tokens.border.copy(alpha = 0.35f),
+                start = Offset(0f, padTop + drawH * 0.5f),
+                end = Offset(w, padTop + drawH * 0.5f),
+                strokeWidth = 1.dp.toPx(),
+            )
+
+            val curvePath = Path()
+            val fillPath = Path()
+            for (i in 0..samples) {
+                val u = i.toFloat() / samples
+                val phase = (u * beats) % 1f
+                val gain = sidechainGainAtPhase(phase, depth, release, mix, bypass)
+                val x = u * w
+                val y = padTop + (1f - gain) * drawH
+                if (i == 0) {
+                    curvePath.moveTo(x, y)
+                    fillPath.moveTo(x, h)
+                    fillPath.lineTo(x, y)
+                } else {
+                    curvePath.lineTo(x, y)
+                    fillPath.lineTo(x, y)
+                }
+            }
+            fillPath.lineTo(w, h)
+            fillPath.close()
+
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(listOf(fillStart, fillEnd)),
+            )
+            drawPath(
+                path = curvePath,
+                color = strokeColor,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            )
+        }
+        Text(
+            text = if (bypass) "Contourné (0 dB)" else "Pompe · ${((depth * mix) * 100).roundToInt()}%",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (bypass) tokens.textMuted else strokeColor,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(horizontal = 4.dp),
+        )
+    }
+}
+

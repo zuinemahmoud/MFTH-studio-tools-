@@ -103,12 +103,15 @@ import com.example.ai.AiQuickAction
 import com.example.ai.AiQuickActionsCatalog
 import com.example.ai.SmartActionType
 import com.example.ai.SmartRecommendation
+import com.example.composer.StylePack
+import com.example.composer.StyleTemplate
+import com.example.composer.StyleTemplates
 import com.example.ui.theme.PulseForgeTheme
 import kotlin.math.roundToInt
 
 private enum class SmartHubTab(val id: String, val label: String) {
-    ALL("all", "Tout"),
     AI("ai", "IA"),
+    PRESETS("presets", "Presets"),
     STUDIO("studio", "Studio"),
     AUDIO("audio", "Audio"),
 }
@@ -174,6 +177,8 @@ fun StudioSpeedDialOverlay(
     onOpenDiagnostic: () -> Unit = {},
     onOpenLibrary: () -> Unit = {},
     onOpenWiki: () -> Unit = {},
+    onApplyStyleTemplate: (StyleTemplate) -> Unit = {},
+    onCancelAiGeneration: () -> Unit = {},
 ) {
     val tokens = PulseForgeTheme.tokens
     val density = LocalDensity.current
@@ -186,7 +191,8 @@ fun StudioSpeedDialOverlay(
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var dismissedSuggestionId by remember { mutableStateOf<String?>(null) }
-    var activeTab by remember { mutableStateOf(SmartHubTab.ALL) }
+    var activeTab by remember { mutableStateOf(SmartHubTab.AI) }
+    var selectedPack by remember { mutableStateOf(StylePack.CLUB) }
     var quickPrompt by remember { mutableStateOf("") }
 
     val activeRec = smartRecommendation
@@ -194,7 +200,10 @@ fun StudioSpeedDialOverlay(
     val hasAlert = activeRec?.isAlert == true
 
     val contextualAiActions = remember(activeDestinationId) {
-        AiQuickActionsCatalog.contextualActionsFor(activeDestinationId, limit = 4)
+        AiQuickActionsCatalog.contextualActionsFor(activeDestinationId, limit = 6)
+    }
+    val packStyles = remember(selectedPack) {
+        StyleTemplates.filterByPack(selectedPack)
     }
 
     val studioTiles = listOf(
@@ -260,15 +269,6 @@ fun StudioSpeedDialOverlay(
             accent = tokens.accentSuccess,
             testTag = "fab_action_unmute",
             onClick = { onClose(); onUnmuteAll() },
-        ),
-        HubTileItem(
-            id = "panic",
-            label = "Silence (Panic)",
-            subtitle = "Coupe les voix",
-            icon = Icons.Filled.StopCircle,
-            accent = tokens.accentDanger,
-            testTag = "smart_hub_panic",
-            onClick = { onClose(); onPanic() },
         ),
     )
 
@@ -593,7 +593,7 @@ fun StudioSpeedDialOverlay(
                     }
 
                     // Section IA intégrée (prompt direct + actions rapides contextuelles)
-                    if (activeTab == SmartHubTab.ALL || activeTab == SmartHubTab.AI) {
+                    if (activeTab == SmartHubTab.AI) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             val submitPrompt = {
                                 val clean = quickPrompt.trim()
@@ -684,8 +684,19 @@ fun StudioSpeedDialOverlay(
                                 )
                             }
 
+                            if (isAiBusy) {
+                                CompactActionButton(
+                                    label = "Arrêter la génération IA",
+                                    icon = Icons.Filled.Stop,
+                                    accent = tokens.accentDanger,
+                                    testTag = "smart_hub_cancel_ai",
+                                    onClick = onCancelAiGeneration,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
                             Text(
-                                text = "Actions IA pour $activeDestinationLabel",
+                                text = "Actions IA en 1 geste · $activeDestinationLabel",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = tokens.textMuted,
@@ -706,8 +717,71 @@ fun StudioSpeedDialOverlay(
                         }
                     }
 
+                    // Section Presets & Projets prêts à jouer (1 tap)
+                    if (activeTab == SmartHubTab.PRESETS) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                            ) {
+                                listOf(StylePack.CLUB, StylePack.URBAN, StylePack.SUN, StylePack.CHILL).forEach { pack ->
+                                    val selected = selectedPack == pack
+                                    Surface(
+                                        color = if (selected) tokens.accentSecondary.copy(alpha = 0.22f) else tokens.surface,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .border(
+                                                1.dp,
+                                                if (selected) tokens.accentSecondary else tokens.border,
+                                                RoundedCornerShape(16.dp),
+                                            )
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { selectedPack = pack }
+                                            .testTag("smart_hub_pack_${pack.id}"),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                text = pack.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) tokens.accentSecondary else tokens.textSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            CompactActionButton(
+                                label = "Charger un style surprise",
+                                icon = Icons.Filled.Casino,
+                                accent = tokens.accentSecondary,
+                                testTag = "smart_hub_preset_random",
+                                onClick = { onClose(); onRandomStyle() },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            HubTileGrid(
+                                items = packStyles.map { style ->
+                                    HubTileItem(
+                                        id = style.id,
+                                        label = style.name,
+                                        subtitle = "${style.bpm} BPM · ${style.scale.label}",
+                                        icon = Icons.Filled.PlayArrow,
+                                        accent = tokens.accentPrimary,
+                                        testTag = "smart_hub_preset_${style.id}",
+                                        onClick = { onClose(); onApplyStyleTemplate(style) },
+                                    )
+                                },
+                            )
+                        }
+                    }
+
                     // Section Studio (transport + création / mix intelligent)
-                    if (activeTab == SmartHubTab.ALL || activeTab == SmartHubTab.STUDIO) {
+                    if (activeTab == SmartHubTab.STUDIO) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "Transport & confort",
@@ -766,11 +840,20 @@ fun StudioSpeedDialOverlay(
                             }
 
                             HubTileGrid(items = studioTiles)
+
+                            CompactActionButton(
+                                label = "Silence immédiat (Panic)",
+                                icon = Icons.Filled.StopCircle,
+                                accent = tokens.accentDanger,
+                                testTag = "smart_hub_panic",
+                                onClick = { onClose(); onPanic() },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
 
                     // Section Santé audio, Bibliothèque & Export
-                    if (activeTab == SmartHubTab.ALL || activeTab == SmartHubTab.AUDIO) {
+                    if (activeTab == SmartHubTab.AUDIO) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "Santé audio & raccourcis",

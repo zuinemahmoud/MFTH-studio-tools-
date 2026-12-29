@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +85,7 @@ fun DiagnosticScreen(
     onLowPowerChange: (Boolean) -> Unit = {},
     onOpenWiki: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
+    onClearClip: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -118,7 +120,9 @@ fun DiagnosticScreen(
                     containerColor = tokens.accentDanger,
                     contentColor = tokens.textPrimary,
                 ),
-                modifier = Modifier.testTag("diag_panic_button"),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("diag_panic_button"),
             ) {
                 Icon(Icons.Filled.PowerSettingsNew, contentDescription = null)
                 Text(stringResource(R.string.diag_panic))
@@ -155,6 +159,11 @@ fun DiagnosticScreen(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            AudioHealthBanner(
+                liveStats = liveStats,
+                onClearClip = onClearClip,
+                onRunAutoDetect = onRunAutoDetect,
+            )
             MetricRow(
                 label = stringResource(R.string.diag_engine_type),
                 value = if (liveStats.isStableMode) {
@@ -243,6 +252,7 @@ fun DiagnosticScreen(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("diag_test_sine_button"),
             ) {
                 Icon(Icons.Filled.GraphicEq, contentDescription = null)
@@ -266,7 +276,12 @@ fun DiagnosticScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (liveStats.hasAudioFocus) tokens.accentSuccess else tokens.accentWarning,
                 )
-                TextButton(onClick = onResetUnderruns) {
+                TextButton(
+                    onClick = onResetUnderruns,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("diag_reset_underruns_button"),
+                ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null)
                     Text(stringResource(R.string.diag_reset_underruns))
                 }
@@ -468,11 +483,141 @@ private fun MetricTile(
             .border(1.dp, tokens.border, RoundedCornerShape(10.dp))
             .padding(horizontal = 8.dp, vertical = 10.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = tokens.textMuted, maxLines = 1)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.textMuted,
+            maxLines = 1,
+            softWrap = false,
+        )
         Spacer(modifier = Modifier.height(3.dp))
-        Text(value, style = MaterialTheme.typography.titleSmall, color = color, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            color = color,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
+
+@Composable
+private fun AudioHealthBanner(
+    liveStats: AudioEngineStats,
+    onClearClip: () -> Unit,
+    onRunAutoDetect: () -> Unit,
+) {
+    val tokens = PulseForgeTheme.tokens
+    val (bannerColor, message, showClearClip, showOptimize) = when {
+        liveStats.isClipping -> HealthBannerState(
+            color = tokens.accentDanger,
+            message = stringResource(R.string.diag_health_clip),
+            showClearClip = true,
+            showOptimize = false,
+        )
+        liveStats.underrunCount > 0 -> HealthBannerState(
+            color = tokens.accentDanger,
+            message = stringResource(R.string.diag_health_underruns, liveStats.underrunCount),
+            showClearClip = false,
+            showOptimize = true,
+        )
+        liveStats.cpuLoadPercent > 65f -> HealthBannerState(
+            color = tokens.accentWarning,
+            message = stringResource(R.string.diag_health_high_load, liveStats.cpuLoadPercent.roundToInt()),
+            showClearClip = false,
+            showOptimize = true,
+        )
+        liveStats.autoAdaptationCount > 0 -> HealthBannerState(
+            color = tokens.accentWarning,
+            message = stringResource(R.string.diag_health_adapted),
+            showClearClip = false,
+            showOptimize = false,
+        )
+        else -> HealthBannerState(
+            color = tokens.accentSuccess,
+            message = stringResource(R.string.diag_health_clean),
+            showClearClip = false,
+            showOptimize = false,
+        )
+    }
+
+    Surface(
+        color = bannerColor.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, bannerColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .testTag("diag_health_banner"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = if (bannerColor == tokens.accentSuccess) {
+                        Icons.Filled.CheckCircle
+                    } else {
+                        Icons.Filled.Warning
+                    },
+                    contentDescription = null,
+                    tint = bannerColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = bannerColor,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            if (showClearClip) {
+                TextButton(
+                    onClick = onClearClip,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("diag_clear_clip_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.diag_clear_clip),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = bannerColor,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            } else if (showOptimize) {
+                TextButton(
+                    onClick = onRunAutoDetect,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("diag_quick_optimize_button"),
+                ) {
+                    Text(
+                        text = "Optimiser",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = bannerColor,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class HealthBannerState(
+    val color: Color,
+    val message: String,
+    val showClearClip: Boolean,
+    val showOptimize: Boolean,
+)
 
 @Composable
 private fun AutoAudioSetupCard(

@@ -125,6 +125,7 @@ import com.example.sequencer.TrackData
 import com.example.sequencer.UndoRedoManager
 import com.example.sequencer.VelocityCurve
 import com.example.sequencer.defaultPadsForKit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
@@ -527,8 +528,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 _messages.tryEmit("Bibliothèque d'usine prête (${generated.size} sons WAV).")
-            } catch (_: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
                 // Ne bloque jamais l'application en cas d'erreur de génération disque
+                AppErrorLog.error("Library", "Échec de génération du pack d'usine WAV", err)
             }
         }
     }
@@ -1261,7 +1265,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                AppErrorLog.error("Audio", "Échec de l'analyse audio automatique", err)
                 _uiState.update { it.copy(isAnalyzingAudio = false) }
                 _messages.tryEmit("Impossible de terminer l'analyse audio sur cet appareil.")
             }
@@ -1482,6 +1489,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun applySynthChordProgression(progression: com.example.instruments.SynthChordProgression) {
+        commitProjectChange("Synthé : progression ${progression.label}") { proj ->
+            val updated = progression.toPattern(proj.synthPattern.safeLength)
+            proj.copy(synthPattern = updated)
+        }
+        val sp = _uiState.value.project.synthParams
+        val rootName = MusicTheory.ROOT_NAMES[Math.floorMod(sp.rootNote, 12)]
+        _messages.tryEmit("Progression ${progression.label} (${progression.romanSummary}) · $rootName ${sp.scale.label}")
+    }
+
     fun synthNoteOn(midiNote: Int, centsOffset: Float = 0f, velocity: Float = 0.8f) {
         audioEngine.synthNoteOn(midiNote, centsOffset, velocity)
     }
@@ -1624,7 +1641,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         license = SampleLicense.USER_OWNED,
                     )
                     imported++
-                } catch (_: Throwable) {
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    AppErrorLog.warn("Import", "Échec d'import d'un sample audio", err.message.orEmpty())
                     failed++
                 }
             }
@@ -2241,7 +2261,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             apiKeyVault.saveKey(HF_TOKEN_KEY, rawToken)
             _uiState.update { it.copy(hfTokenMasked = apiKeyVault.maskedPreview(HF_TOKEN_KEY)) }
             _messages.tryEmit("Jeton Hugging Face chiffré dans Android Keystore.")
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            AppErrorLog.error("Keystore", "Échec sauvegarde jeton Hugging Face", err)
             _messages.tryEmit("Erreur Keystore lors de la sauvegarde du jeton HF.")
         }
     }
@@ -2644,7 +2665,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             apiKeyVault.saveKey(provider.id, rawKey)
             _uiState.update { it.copy(aiMaskedKey = apiKeyVault.maskedPreview(provider.id)) }
             _messages.tryEmit("Clé API chiffrée dans Android Keystore.")
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            AppErrorLog.error("Keystore", "Échec chiffrement clé API (${provider.id})", err)
             _messages.tryEmit("Erreur lors du chiffrement Keystore.")
         }
     }
@@ -2750,7 +2772,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val current = _uiState.value.fallbackChain
             val updated = current.map { if (it.id == nodeId) it.copy(apiKeyAlias = vaultKey) else it }
             saveFallbackChainInternal(updated, "Clé de l'étape chiffrée dans Android Keystore.")
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            AppErrorLog.error("Keystore", "Échec sauvegarde clé nœud de repli ($nodeId)", err)
             _messages.tryEmit("Erreur Keystore lors de la sauvegarde de la clé du nœud.")
         }
     }
@@ -2832,8 +2855,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { st ->
                     st.copy(waveformPreviews = st.waveformPreviews + (item.id to waveform))
                 }
-            } catch (_: Throwable) {
-                // Ignore waveform decoding error
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                AppErrorLog.warn("Library", "Impossible de calculer la forme d'onde (${item.id})", err.message.orEmpty())
             }
         }
     }

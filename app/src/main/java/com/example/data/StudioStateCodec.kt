@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.core.AppErrorLog
 import com.example.fx.AutomationPoint
 import com.example.fx.FxSlot
 import com.example.fx.FxType
@@ -255,7 +256,8 @@ object StudioStateCodec {
             } ?: emptyMap()
 
             StudioBundle(bassParams, bassPattern, synthParams, synthPattern, mixer, fxRack, macros, autos, scenes, padSamples)
-        } catch (_: Exception) {
+        } catch (err: Exception) {
+            AppErrorLog.warn("StudioStateCodec", "État studio corrompu ou illisible, repli par défaut", err.message.orEmpty())
             StudioBundle()
         }
     }

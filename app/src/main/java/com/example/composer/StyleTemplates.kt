@@ -17,6 +17,17 @@ import com.example.sequencer.defaultPadsForKit
 import kotlin.random.Random
 
 /**
+ * Packs éditoriaux permettant de filtrer rapidement les projets prêts à jouer.
+ */
+enum class StylePack(val id: String, val label: String) {
+    ALL("all", "Tous"),
+    CLUB("club", "Club"),
+    URBAN("urban", "Urbain"),
+    SUN("sun", "Soleil"),
+    CHILL("chill", "Chill & Monde"),
+}
+
+/**
  * Définition complète d'un style musical prêt à jouer sans Internet.
  */
 data class StyleTemplate(
@@ -35,6 +46,7 @@ data class StyleTemplate(
     val synthSpec: String,               // notation compacte "0:0C,4:3C,8:4,..."
     val activeFx: List<Pair<MixerBus, FxType>>,
     val accentTag: String,
+    val pack: StylePack = StylePack.CLUB,
 )
 
 object StyleTemplates {
@@ -61,6 +73,7 @@ object StyleTemplates {
             synthSpec = "0:0,2:1,4:0,7:4,8:0,11:1,14:2",
             activeFx = listOf(MixerBus.BASS to FxType.SIDECHAIN, MixerBus.SYNTH to FxType.REVERB),
             accentTag = "140 BPM",
+            pack = StylePack.URBAN,
         ),
         StyleTemplate(
             id = "boom_bap",
@@ -83,6 +96,7 @@ object StyleTemplates {
             synthSpec = "0:0C,6:3C,12:4C",
             activeFx = listOf(MixerBus.DRUMS to FxType.COMPRESSOR, MixerBus.SYNTH to FxType.DELAY),
             accentTag = "92 BPM",
+            pack = StylePack.CHILL,
         ),
         StyleTemplate(
             id = "techno",
@@ -191,6 +205,7 @@ object StyleTemplates {
             synthSpec = "0:0C,8:3C",
             activeFx = listOf(MixerBus.DRUMS to FxType.BITCRUSHER, MixerBus.SYNTH to FxType.REVERB),
             accentTag = "84 BPM",
+            pack = StylePack.CHILL,
         ),
         StyleTemplate(
             id = "drill",
@@ -212,6 +227,7 @@ object StyleTemplates {
             synthSpec = "0:0,6:1,8:0,14:4",
             activeFx = listOf(MixerBus.BASS to FxType.SIDECHAIN, MixerBus.SYNTH to FxType.REVERB),
             accentTag = "142 BPM",
+            pack = StylePack.URBAN,
         ),
         StyleTemplate(
             id = "afrobeat",
@@ -234,6 +250,7 @@ object StyleTemplates {
             synthSpec = "0:0,3:2,6:4,8:5,11:4,14:2",
             activeFx = listOf(MixerBus.SYNTH to FxType.DELAY, MixerBus.DRUMS to FxType.COMPRESSOR),
             accentTag = "112 BPM",
+            pack = StylePack.SUN,
         ),
         StyleTemplate(
             id = "dnb",
@@ -256,6 +273,7 @@ object StyleTemplates {
             synthSpec = "0:0C,8:4C",
             activeFx = listOf(MixerBus.BASS to FxType.SIDECHAIN, MixerBus.DRUMS to FxType.COMPRESSOR),
             accentTag = "172 BPM",
+            pack = StylePack.URBAN,
         ),
         StyleTemplate(
             id = "reggaeton",
@@ -277,6 +295,7 @@ object StyleTemplates {
             synthSpec = "0:0,3:3,6:4,8:0,11:2,14:4",
             activeFx = listOf(MixerBus.BASS to FxType.SIDECHAIN, MixerBus.SYNTH to FxType.CHORUS),
             accentTag = "96 BPM",
+            pack = StylePack.SUN,
         ),
         StyleTemplate(
             id = "maroc_gnawa",
@@ -299,10 +318,150 @@ object StyleTemplates {
             synthSpec = "0:0,2:1,3:2,6:1,8:4,10:3,12:2,14:0",
             activeFx = listOf(MixerBus.SYNTH to FxType.REVERB, MixerBus.SYNTH to FxType.DELAY),
             accentTag = "118 BPM · Maqâm",
+            pack = StylePack.CHILL,
+        ),
+        StyleTemplate(
+            id = "uk_garage",
+            name = "UK Garage",
+            mood = "2-Step · Swing nerveux · Club",
+            bpm = 132,
+            swingPercent = 63,
+            kitType = DrumKitType.TR_909,
+            rootNote = 7,
+            scale = MusicalScale.MINOR,
+            bassPreset = BassPreset.DEEP_HOUSE,
+            synthPreset = SynthPreset.KEYS,
+            drumGrids = mapOf(
+                0 to "X.........X.....",
+                1 to "....X..g....X...",
+                2 to "..x...x...x..xx.",
+                3 to "......x.......x.",
+            ),
+            bassSpec = "0:43a,6:46,9:43s,11:48,14:41",
+            synthSpec = "0:0C,3:3C,10:4C,14:5C",
+            activeFx = listOf(MixerBus.BASS to FxType.SIDECHAIN, MixerBus.SYNTH to FxType.CHORUS),
+            accentTag = "132 BPM",
+            pack = StylePack.CLUB,
+        ),
+        StyleTemplate(
+            id = "phonk",
+            name = "Phonk",
+            mood = "Sombre · 808 saturée · Drift",
+            bpm = 138,
+            swingPercent = 52,
+            kitType = DrumKitType.TRAP,
+            rootNote = 5,
+            scale = MusicalScale.PHRYGIAN,
+            bassPreset = BassPreset.SUB_808,
+            synthPreset = SynthPreset.LEAD,
+            drumGrids = mapOf(
+                0 to "X...x...X..x....",
+                1 to "....X.......X...",
+                2 to "x.xxx.x.x.xxx.xx",
+                3 to "..x.......x...x.",
+            ),
+            bassSpec = "0:41a,4:41,8:42s,12:41a,14:44",
+            synthSpec = "0:0,2:1,4:0,6:4,8:0,10:1,12:3,14:2",
+            activeFx = listOf(MixerBus.BASS to FxType.DISTORTION, MixerBus.DRUMS to FxType.COMPRESSOR),
+            accentTag = "138 BPM",
+            pack = StylePack.URBAN,
+        ),
+        StyleTemplate(
+            id = "amapiano",
+            name = "Amapiano",
+            mood = "Log Drum · Chaleureux · Swung",
+            bpm = 113,
+            swingPercent = 61,
+            kitType = DrumKitType.TR_808,
+            rootNote = 9,
+            scale = MusicalScale.DORIAN,
+            bassPreset = BassPreset.FUNK,
+            synthPreset = SynthPreset.PAD,
+            drumGrids = mapOf(
+                0 to "X...X...X...X...",
+                1 to "......g...x...g.",
+                2 to "x.gx.xg.x.gx.xg.",
+                4 to "..x...x...x...x.",
+            ),
+            bassSpec = "0:33a,6:36,7:38s,10:33,14:40a",
+            synthSpec = "0:0C,8:3C,12:4C",
+            activeFx = listOf(MixerBus.SYNTH to FxType.REVERB, MixerBus.DRUMS to FxType.COMPRESSOR),
+            accentTag = "113 BPM",
+            pack = StylePack.SUN,
+        ),
+        StyleTemplate(
+            id = "synthwave",
+            name = "Synthwave",
+            mood = "Rétro 80s · Nappes · Nocturne",
+            bpm = 108,
+            swingPercent = 50,
+            kitType = DrumKitType.TR_909,
+            rootNote = 0,
+            scale = MusicalScale.MINOR,
+            bassPreset = BassPreset.REESE,
+            synthPreset = SynthPreset.BRASS,
+            drumGrids = mapOf(
+                0 to "X...X...X...X...",
+                1 to "....X.......X...",
+                2 to "..x...x...x...x.",
+            ),
+            bassSpec = "0:36a,2:36,4:36,6:36,8:32a,10:32,12:34,14:34",
+            synthSpec = "0:0C,4:5C,8:3C,12:4C",
+            activeFx = listOf(MixerBus.SYNTH to FxType.CHORUS, MixerBus.SYNTH to FxType.REVERB),
+            accentTag = "108 BPM",
+            pack = StylePack.SUN,
+        ),
+        StyleTemplate(
+            id = "dub_chill",
+            name = "Dub Chill",
+            mood = "Echo · Basse ronde · Zen",
+            bpm = 90,
+            swingPercent = 57,
+            kitType = DrumKitType.LOFI,
+            rootNote = 7,
+            scale = MusicalScale.MINOR,
+            bassPreset = BassPreset.DEEP_HOUSE,
+            synthPreset = SynthPreset.AMBIANCE,
+            drumGrids = mapOf(
+                0 to "X.....x...X.....",
+                1 to "....X.......X...",
+                2 to "x.x.x.x.x.x.x.x.",
+                4 to "......x.......x.",
+            ),
+            bassSpec = "0:43a,6:43,9:46,12:41s",
+            synthSpec = "2:0C,10:4C",
+            activeFx = listOf(MixerBus.SYNTH to FxType.DELAY, MixerBus.SYNTH to FxType.REVERB),
+            accentTag = "90 BPM",
+            pack = StylePack.CHILL,
+        ),
+        StyleTemplate(
+            id = "melodic_downtempo",
+            name = "Downtempo",
+            mood = "Aérien · Cinématique · Doux",
+            bpm = 98,
+            swingPercent = 55,
+            kitType = DrumKitType.TR_808,
+            rootNote = 2,
+            scale = MusicalScale.MINOR,
+            bassPreset = BassPreset.PLUCK,
+            synthPreset = SynthPreset.PAD,
+            drumGrids = mapOf(
+                0 to "X.......X..x....",
+                1 to "....X.......X...",
+                2 to "x.g.x.x.x.g.x.x.",
+            ),
+            bassSpec = "0:38,6:41,8:34,12:36s",
+            synthSpec = "0:0C,4:2,8:5C,12:4",
+            activeFx = listOf(MixerBus.SYNTH to FxType.REVERB, MixerBus.SYNTH to FxType.DELAY),
+            accentTag = "98 BPM",
+            pack = StylePack.CHILL,
         ),
     )
 
     fun findById(id: String): StyleTemplate? = allStyles.firstOrNull { it.id == id }
+
+    fun filterByPack(pack: StylePack): List<StyleTemplate> =
+        if (pack == StylePack.ALL) allStyles else allStyles.filter { it.pack == pack }
 
     /** Applique un style complet sur le projet actif (kit, BPM, swing, gamme, batterie, basse, synthé, FX). */
     fun applyStyle(project: ProjectState, style: StyleTemplate): ProjectState {
