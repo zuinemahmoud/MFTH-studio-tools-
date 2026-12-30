@@ -1,24 +1,32 @@
-name: Build PulseForge APK
+name: Build & Release PulseForge
 
 on:
   push:
     branches:
       - main
       - master
+    tags:
+      - "v*"
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publier une GitHub Release avec l'APK et l'AAB signés"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: build-apk-${{ github.ref }}
+  group: build-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-debug-apk:
-    name: Build & Test Debug APK
+  build-release:
+    name: Test, Build & Release
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -35,7 +43,7 @@ jobs:
         with:
           packages: "platform-tools"
 
-      - name: Accept Android SDK licenses and install SDK 37
+      - name: Accept Android SDK licenses and ensure SDK 37
         shell: bash
         run: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
@@ -52,94 +60,101 @@ jobs:
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n8933bad161af4178b1185d1a37fbf41ea5269c55\n" > "$SDK_DIR/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
 
-          # Use a heredoc instead of piping printf/yes to avoid SIGPIPE (exit 141) under bash pipefail
-          sdkmanager --licenses <<'EOF' > /dev/null
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          EOF
+          # Accept any remaining SDK licenses without failing on SIGPIPE or non-zero exit
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          set -o pipefail
 
-          SDK_LIST="$(sdkmanager --list)"
-          CHANNEL_FLAG=""
+          # Reuse already-installed Android 37 platform & build-tools when present
           PLATFORM_PKG=""
-          for ch in "" "--channel=1" "--channel=2" "--channel=3"; do
-            if [ -n "$ch" ]; then
-              SDK_LIST="$(sdkmanager --list $ch)"
-            fi
-            for candidate in "platforms;android-37.0" "platforms;android-37"; do
-              if grep -Fq "$candidate" <<< "$SDK_LIST"; then
-                PLATFORM_PKG="$candidate"
-                CHANNEL_FLAG="$ch"
-                break
+          PLATFORM_CH=""
+          if [ -d "$SDK_DIR/platforms/android-37.0" ]; then
+            PLATFORM_PKG="platforms;android-37.0"
+          elif [ -d "$SDK_DIR/platforms/android-37" ]; then
+            PLATFORM_PKG="platforms;android-37"
+          fi
+
+          BT_PKG=""
+          BT_CH=""
+          if [ -d "$SDK_DIR/build-tools/37.0.0" ]; then
+            BT_PKG="build-tools;37.0.0"
+          fi
+
+          # Query sdkmanager channels independently if either package is missing
+          if [ -z "$PLATFORM_PKG" ] || [ -z "$BT_PKG" ]; then
+            for ch in "" "--channel=1" "--channel=2" "--channel=3"; do
+              echo "Querying sdkmanager ${ch:-default channel}..."
+              SDK_LIST="$(sdkmanager --list $ch 2>/dev/null || true)"
+              [ -z "$SDK_LIST" ] && continue
+
+              if [ -z "$PLATFORM_PKG" ]; then
+                for candidate in "platforms;android-37.0" "platforms;android-37"; do
+                  if grep -Fq "$candidate" <<< "$SDK_LIST"; then
+                    PLATFORM_PKG="$candidate"
+                    PLATFORM_CH="$ch"
+                    break
+                  fi
+                done
+                if [ -z "$PLATFORM_PKG" ]; then
+                  PLATFORM_PKG="$(grep -Eo 'platforms;android-37(\.[0-9]+)?' <<< "$SDK_LIST" | sort -V | tail -n 1 || true)"
+                  [ -n "$PLATFORM_PKG" ] && PLATFORM_CH="$ch"
+                fi
               fi
+
+              if [ -z "$BT_PKG" ]; then
+                if grep -Fq "build-tools;37.0.0" <<< "$SDK_LIST"; then
+                  BT_PKG="build-tools;37.0.0"
+                  BT_CH="$ch"
+                else
+                  BT_PKG="$(grep -Eo 'build-tools;37\.[0-9]+\.[0-9]+' <<< "$SDK_LIST" | sort -V | tail -n 1 || true)"
+                  [ -n "$BT_PKG" ] && BT_CH="$ch"
+                fi
+              fi
+
+              [ -n "$PLATFORM_PKG" ] && [ -n "$BT_PKG" ] && break
             done
-            if [ -z "$PLATFORM_PKG" ]; then
-              PLATFORM_PKG="$(grep -Eo 'platforms;android-37[^[:space:]|]*' <<< "$SDK_LIST" | head -n 1 || true)"
-              [ -n "$PLATFORM_PKG" ] && CHANNEL_FLAG="$ch"
-            fi
-            [ -n "$PLATFORM_PKG" ] && break
-          done
+          fi
+
+          # Fall back to latest build-tools 36.x if 37.x is unavailable in repository
+          if [ -z "$BT_PKG" ]; then
+            SDK_LIST="$(sdkmanager --list 2>/dev/null || true)"
+            BT_PKG="$(grep -Eo 'build-tools;36\.[0-9]+\.[0-9]+' <<< "$SDK_LIST" | sort -V | tail -n 1 || true)"
+            BT_CH=""
+          fi
+
           if [ -z "$PLATFORM_PKG" ]; then
             echo "Error: no Android 37 platform package found in sdkmanager."
             exit 1
           fi
-
-          if grep -Fq "build-tools;37.0.0" <<< "$SDK_LIST"; then
-            BUILD_TOOLS_PKG="build-tools;37.0.0"
-          else
-            BUILD_TOOLS_PKG="$(grep -Eo 'build-tools;37[^[:space:]|]*' <<< "$SDK_LIST" | sort -V | tail -n 1 || true)"
-          fi
-          if [ -z "$BUILD_TOOLS_PKG" ]; then
-            BUILD_TOOLS_PKG="$(grep -Eo 'build-tools;36[^[:space:]|]*' <<< "$SDK_LIST" | sort -V | tail -n 1 || true)"
-          fi
-          if [ -z "$BUILD_TOOLS_PKG" ]; then
-            echo "Error: no compatible Android Build Tools package found in sdkmanager."
+          if [ -z "$BT_PKG" ]; then
+            echo "Error: no compatible Android Build Tools (37.x/36.x) found in sdkmanager."
             exit 1
           fi
 
-          echo "Installing SDK packages: platform-tools $BUILD_TOOLS_PKG $PLATFORM_PKG ($CHANNEL_FLAG)"
-          sdkmanager $CHANNEL_FLAG "platform-tools" "$BUILD_TOOLS_PKG" "$PLATFORM_PKG" <<'EOF'
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          y
-          EOF
+          install_pkg() {
+            local ch="$1"
+            local pkg="$2"
+            local target_dir="$SDK_DIR/${pkg//;//}"
+            if [ -d "$target_dir" ]; then
+              echo "Already installed: $pkg"
+              return 0
+            fi
+            echo "Installing $pkg ${ch:+(channel: $ch)}..."
+            set +o pipefail
+            yes | sdkmanager $ch "$pkg"
+            local rc=${PIPESTATUS[1]:-0}
+            set -o pipefail
+            if [ "$rc" -ne 0 ]; then
+              echo "Error: failed to install $pkg (exit code $rc)"
+              exit "$rc"
+            fi
+          }
+
+          install_pkg "$PLATFORM_CH" "$PLATFORM_PKG"
+          install_pkg "$BT_CH" "$BT_PKG"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Restore and verify debug keystore
         shell: bash
@@ -148,7 +163,7 @@ jobs:
             if [ -f debug.keystore.base64 ]; then
               tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
             else
-              keytool -genkeypair -v \
+              keytool -genkeypair -noprompt \
                 -keystore debug.keystore \
                 -storepass android \
                 -alias androiddebugkey \
@@ -163,7 +178,61 @@ jobs:
             echo "Error: debug.keystore is missing or empty."
             exit 1
           fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+
+      - name: Prepare release signing keystore
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KS_PATH="$RUNNER_TEMP/my-upload-key.jks"
+          rm -f "$KS_PATH"
+
+          HAS_KS=0; [ -n "$RELEASE_KEYSTORE_BASE64" ] && HAS_KS=1
+          HAS_SP=0; [ -n "$STORE_PASSWORD" ] && HAS_SP=1
+          HAS_KP=0; [ -n "$KEY_PASSWORD" ] && HAS_KP=1
+
+          if [ "$HAS_KS" -eq 1 ] && [ "$HAS_SP" -eq 1 ] && [ "$HAS_KP" -eq 1 ]; then
+            echo "::add-mask::$STORE_PASSWORD"
+            echo "::add-mask::$KEY_PASSWORD"
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KS_PATH"
+            if [ ! -s "$KS_PATH" ]; then
+              echo "Error: decoded RELEASE_KEYSTORE_BASE64 is empty."
+              exit 1
+            fi
+            if ! keytool -list -keystore "$KS_PATH" -storepass "$STORE_PASSWORD" -alias upload >/dev/null; then
+              echo "Error: release keystore does not contain alias 'upload' or STORE_PASSWORD is invalid."
+              exit 1
+            fi
+            echo "KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "USING_TEMP_KEYSTORE=false" >> "$GITHUB_ENV"
+            echo "Using permanent release keystore from GitHub Secrets (alias: upload)."
+          elif [ "$HAS_KS" -eq 0 ] && [ "$HAS_SP" -eq 0 ] && [ "$HAS_KP" -eq 0 ]; then
+            TEMP_PW="$(openssl rand -hex 24)"
+            echo "::add-mask::$TEMP_PW"
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_PATH" \
+              -storetype PKCS12 \
+              -alias upload \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -storepass "$TEMP_PW" \
+              -keypass "$TEMP_PW" \
+              -dname "CN=PulseForge CI Release, OU=Mobile, O=PulseForge, L=Paris, ST=IDF, C=FR"
+            echo "KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$TEMP_PW" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$TEMP_PW" >> "$GITHUB_ENV"
+            echo "USING_TEMP_KEYSTORE=true" >> "$GITHUB_ENV"
+            echo "::warning::Secrets RELEASE_KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD absents : signature avec une clé temporaire de CI. Configurez ces 3 secrets (alias 'upload') pour des mises à jour APK compatibles et Play Store."
+          else
+            echo "Error: incomplete release signing secrets. Configure all three: RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD."
+            exit 1
+          fi
 
       - name: Ensure gradlew executable & fallback env
         shell: bash
@@ -193,31 +262,53 @@ jobs:
             --no-daemon \
             --no-configuration-cache \
             --max-workers=2 \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
             --stacktrace
 
-      - name: Build Debug APK
+      - name: Build signed Release APK & AAB
         shell: bash
         run: |
-          ./gradlew :app:assembleDebug \
+          ./gradlew :app:assembleRelease :app:bundleRelease \
             --no-daemon \
             --no-configuration-cache \
             --max-workers=2 \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
             --stacktrace
 
-      - name: Verify APK, signature, SHA-256 & build report
+      - name: Verify release artifacts, signature, SHA-256 & report
         shell: bash
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          AAB_PATH="app/build/outputs/bundle/release/app-release.aab"
+
           if [ ! -s "$APK_PATH" ]; then
-            echo "Error: APK missing or empty at $APK_PATH"
+            echo "Error: Release APK missing or empty at $APK_PATH"
             exit 1
           fi
+          if [ ! -s "$AAB_PATH" ]; then
+            echo "Error: Release AAB missing or empty at $AAB_PATH"
+            exit 1
+          fi
+
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
+          VERSION_NAME="${VERSION_NAME:-1.0}"
+          VERSION_CODE="${VERSION_CODE:-1}"
+
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="v${VERSION_NAME}-b${GITHUB_RUN_NUMBER:-1}"
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
 
           APK_BYTES=$(wc -c < "$APK_PATH")
           APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
           APK_SHA=$(sha256sum "$APK_PATH" | cut -d' ' -f1)
+
+          AAB_BYTES=$(wc -c < "$AAB_PATH")
+          AAB_SIZE=$(du -h "$AAB_PATH" | cut -f1)
+          AAB_SHA=$(sha256sum "$AAB_PATH" | cut -d' ' -f1)
 
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           APKSIGNER="$(find "$SDK_DIR/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
@@ -242,20 +333,30 @@ jobs:
           PY
           )"
 
-          BUNDLE_DIR="dist/pulseforge-apk"
+          GRADLE_VER="$(./gradlew --version | grep -E '^Gradle ' | head -n 1 || echo 'Gradle 9.3.1')"
+
+          BUNDLE_DIR="dist/pulseforge-release"
           rm -rf "$BUNDLE_DIR"
           mkdir -p "$BUNDLE_DIR"
-          cp "$APK_PATH" "$BUNDLE_DIR/app-debug.apk"
-          printf "%s  app-debug.apk\n" "$APK_SHA" > "$BUNDLE_DIR/app-debug.apk.sha256"
+          cp "$APK_PATH" "$BUNDLE_DIR/app-release.apk"
+          cp "$AAB_PATH" "$BUNDLE_DIR/app-release.aab"
+          printf "%s  app-release.apk\n" "$APK_SHA" > "$BUNDLE_DIR/app-release.apk.sha256"
+          printf "%s  app-release.aab\n" "$AAB_SHA" > "$BUNDLE_DIR/app-release.aab.sha256"
 
           {
-            echo "# PulseForge Debug APK — Rapport de compilation"
+            echo "# PulseForge Release \`$RELEASE_TAG\`"
             echo ""
-            echo "- **Fichier** : \`app-debug.apk\`"
-            echo "- **Taille** : $APK_SIZE ($APK_BYTES octets)"
-            echo "- **SHA-256** : \`$APK_SHA\`"
+            if [ "${USING_TEMP_KEYSTORE:-false}" = "true" ]; then
+              echo "> **Attention (signature temporaire)** : cette release a été signée avec un keystore éphémère généré par CI. Pour installer les futures mises à jour par-dessus l'ancienne version ou publier sur Google Play, ajoutez les 3 secrets GitHub \`RELEASE_KEYSTORE_BASE64\`, \`STORE_PASSWORD\` et \`KEY_PASSWORD\` (alias de clé : \`upload\`)."
+              echo ""
+            fi
+            echo "- **Version** : \`$VERSION_NAME\` (code \`$VERSION_CODE\`)"
+            echo "- **APK Release** : \`app-release.apk\` — $APK_SIZE ($APK_BYTES octets)"
+            echo "- **SHA-256 APK** : \`$APK_SHA\`"
+            echo "- **AAB Release (Google Play)** : \`app-release.aab\` — $AAB_SIZE ($AAB_BYTES octets)"
+            echo "- **SHA-256 AAB** : \`$AAB_SHA\`"
             echo "- **Tests unitaires** : $TEST_SUMMARY"
-            echo "- **Gradle** : $(./gradlew --version | grep -E '^Gradle ' || echo '9.3.1')"
+            echo "- **Gradle** : $GRADLE_VER"
             echo "- **Commit** : \`${GITHUB_SHA:-local}\`"
             echo ""
             echo "## Vérification de signature (apksigner)"
@@ -266,19 +367,55 @@ jobs:
 
           cat "$BUNDLE_DIR/build-report.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Debug APK artifact
+      - name: Upload Release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PulseForge-debug-apk
-          path: dist/pulseforge-apk/
+          name: PulseForge-release
+          path: dist/pulseforge-release/
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload unit test reports on failure
+      - name: Publish GitHub Release
+        if: github.event_name != 'workflow_dispatch' || inputs.publish_release != false
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BUNDLE_DIR="dist/pulseforge-release"
+          FILES=(
+            "$BUNDLE_DIR/app-release.apk"
+            "$BUNDLE_DIR/app-release.aab"
+            "$BUNDLE_DIR/app-release.apk.sha256"
+            "$BUNDLE_DIR/app-release.aab.sha256"
+            "$BUNDLE_DIR/build-report.md"
+          )
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists — updating assets and notes..."
+            gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --title "PulseForge $RELEASE_TAG" --notes-file "$BUNDLE_DIR/build-report.md" --latest
+          else
+            echo "Creating GitHub Release $RELEASE_TAG..."
+            gh release create "$RELEASE_TAG" "${FILES[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "PulseForge $RELEASE_TAG" \
+              --notes-file "$BUNDLE_DIR/build-report.md" \
+              --latest
+          fi
+
+      - name: Clean up temporary release keystore
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/my-upload-key.jks"
+
+      - name: Upload diagnostic reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: PulseForge-unit-test-reports
-          path: app/build/reports/tests/testDebugUnitTest/
+          name: PulseForge-failure-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/outputs/logs/
           if-no-files-found: ignore
           retention-days: 14
