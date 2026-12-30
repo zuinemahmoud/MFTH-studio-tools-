@@ -779,10 +779,12 @@ class CloudAiEngine(
     }
 
     private fun readOpenAiSseStream(stream: InputStream): String {
-        val assembled = StringBuilder()
+        val maxChars = 524_288
+        val assembled = StringBuilder(4_096)
+        var lastPreviewNs = 0L
         BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
             var lines = 0
-            while (lines < 8_000) {
+            while (lines < 8_000 && assembled.length < maxChars && !Thread.currentThread().isInterrupted) {
                 val line = reader.readLine() ?: break
                 lines++
                 val trimmed = line.trim()
@@ -796,17 +798,33 @@ class CloudAiEngine(
                         ?.optJSONObject("delta")
                     val content = delta?.optString("content").orEmpty()
                     if (content.isNotEmpty()) {
-                        assembled.append(content)
-                        _streamingPreview.value = assembled.toString().takeLast(320)
+                        val remaining = maxChars - assembled.length
+                        if (remaining > 0) {
+                            assembled.append(if (content.length <= remaining) content else content.substring(0, remaining))
+                            val nowNs = System.nanoTime()
+                            if (nowNs - lastPreviewNs >= 40_000_000L) {
+                                lastPreviewNs = nowNs
+                                _streamingPreview.value = slicePreviewTail(assembled, 320)
+                            }
+                        }
                     }
                 }
             }
+        }
+        if (assembled.isNotEmpty()) {
+            _streamingPreview.value = slicePreviewTail(assembled, 320)
         }
         val result = assembled.toString()
         if (result.isBlank()) {
             error("Flux SSE vide retourné par le serveur.")
         }
         return result
+    }
+
+    internal fun slicePreviewTail(buffer: StringBuilder, maxChars: Int = 320): String {
+        if (maxChars <= 0 || buffer.isEmpty()) return ""
+        val start = (buffer.length - maxChars).coerceAtLeast(0)
+        return buffer.substring(start, buffer.length)
     }
 
     private fun translateNetworkError(err: Throwable): String {

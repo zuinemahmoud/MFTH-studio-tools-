@@ -162,6 +162,13 @@ class AudioTrackEngine(
     private val kitSamplesRef = AtomicReference(
         DrumSynthesizer.synthesizeKit(DrumKitType.TR_808, currentSampleRate, compact = detectedTier.compactBuffers),
     )
+    private val kitSynthGeneration = AtomicInteger(0)
+    private val kitSynthExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PulseForge-KitSynth").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+    }
     private val customSamplesRef = AtomicReference(Array<FloatArray?>(TOTAL_PADS) { null })
     private val previewSampleRef = AtomicReference<FloatArray?>(null)
     private val metronomeAccent = DrumSynthesizer.synthesizeMetronomeClick(currentSampleRate, true)
@@ -446,8 +453,8 @@ class AudioTrackEngine(
         commandQueue.enqueue(
             LockFreeCommandQueue.Type.TRIGGER_PAD,
             intArg = padIndex,
-            floatArg1 = velocity.coerceIn(0.05f, 1f),
-            floatArg2 = pitchCentsOffset.coerceIn(-2400f, 2400f),
+            floatArg1 = clampFiniteArg(velocity, 0.85f, 0.05f, 1f),
+            floatArg2 = clampFiniteArg(pitchCentsOffset, 0f, -2400f, 2400f),
         )
     }
 
@@ -457,8 +464,8 @@ class AudioTrackEngine(
         commandQueue.enqueue(
             LockFreeCommandQueue.Type.BASS_NOTE_ON,
             intArg = midiNote.coerceIn(12, 96) or (packedFlags shl 8),
-            floatArg1 = centsOffset,
-            floatArg2 = velocity.coerceIn(0.05f, 1f),
+            floatArg1 = clampFiniteArg(centsOffset, 0f, -2400f, 2400f),
+            floatArg2 = clampFiniteArg(velocity, 0.85f, 0.05f, 1f),
         )
     }
 
@@ -471,8 +478,8 @@ class AudioTrackEngine(
         commandQueue.enqueue(
             LockFreeCommandQueue.Type.SYNTH_NOTE_ON,
             intArg = midiNote.coerceIn(24, 108),
-            floatArg1 = centsOffset,
-            floatArg2 = velocity.coerceIn(0.05f, 1f),
+            floatArg1 = clampFiniteArg(centsOffset, 0f, -2400f, 2400f),
+            floatArg2 = clampFiniteArg(velocity, 0.85f, 0.05f, 1f),
         )
     }
 
@@ -493,7 +500,7 @@ class AudioTrackEngine(
     }
 
     override fun setMasterGain(gain: Float) {
-        commandQueue.enqueue(LockFreeCommandQueue.Type.SET_MASTER_GAIN, floatArg1 = gain.coerceIn(0f, 1.2f))
+        commandQueue.enqueue(LockFreeCommandQueue.Type.SET_MASTER_GAIN, floatArg1 = clampFiniteArg(gain, 0.85f, 0f, 1.2f))
     }
 
     override fun setMetronomeEnabled(enabled: Boolean) {
@@ -535,9 +542,12 @@ class AudioTrackEngine(
     override fun setPerformanceTierPref(tierId: String) {
         perfTierPrefId = tierId
         val next = AudioPerformanceTier.fromId(tierId) ?: detectedTier
-        if (next != activeTier) {
+        val prev = activeTier
+        if (next != prev) {
             activeTier = next
-            kitSamplesRef.set(DrumSynthesizer.synthesizeKit(loadedKitType, currentSampleRate, compact = next.compactBuffers))
+            if (next.compactBuffers != prev.compactBuffers) {
+                scheduleKitSynthesis(loadedKitType, next.compactBuffers)
+            }
             targetBurstMultiplier = maxOf(targetBurstMultiplier, next.defaultBurstMult).coerceIn(4, 12)
             if (formatPrefId == "auto") {
                 forcePcm16 = next.preferPcm16ByDefault || deviceIsEmulator
@@ -607,8 +617,25 @@ class AudioTrackEngine(
 
     override fun loadKit(kitType: DrumKitType) {
         loadedKitType = kitType
-        val synthesized = DrumSynthesizer.synthesizeKit(kitType, currentSampleRate, compact = activeTier.compactBuffers)
-        kitSamplesRef.set(synthesized)
+        scheduleKitSynthesis(kitType, activeTier.compactBuffers)
+    }
+
+    private fun scheduleKitSynthesis(kitType: DrumKitType, compact: Boolean) {
+        val gen = kitSynthGeneration.incrementAndGet()
+        val sr = currentSampleRate
+        try {
+            kitSynthExecutor.execute {
+                if (gen != kitSynthGeneration.get()) return@execute
+                val synthesized = runCatching {
+                    DrumSynthesizer.synthesizeKit(kitType, sr, compact = compact)
+                }.getOrNull() ?: return@execute
+                if (gen == kitSynthGeneration.get()) {
+                    kitSamplesRef.set(synthesized)
+                }
+            }
+        } catch (_: Throwable) {
+            // Exécuteur déjà arrêté lors de release()
+        }
     }
 
     override fun setCustomPadSample(padIndex: Int, pcm: FloatArray) {
@@ -648,6 +675,8 @@ class AudioTrackEngine(
 
     override fun release() {
         stopEngine()
+        kitSynthGeneration.incrementAndGet()
+        runCatching { kitSynthExecutor.shutdownNow() }
     }
 
     private fun resolveNativeSampleRate(): Int {
@@ -847,27 +876,19 @@ class AudioTrackEngine(
         try {
             if (isPcm16) {
                 pcm16Silence.fill(0)
-                var remaining = pcm16Silence.size
-                var offset = 0
                 var attempts = 0
-                while (remaining > 0 && attempts < 4) {
-                    val written = track.write(pcm16Silence, offset, remaining, AudioTrack.WRITE_NON_BLOCKING)
+                while (attempts < 16) {
+                    val written = track.write(pcm16Silence, 0, pcm16Silence.size, AudioTrack.WRITE_NON_BLOCKING)
                     if (written <= 0) break
-                    offset += written
-                    remaining -= written
                     totalSamplesWritten += written
                     attempts++
                 }
             } else {
                 floatSilence.fill(0f)
-                var remaining = floatSilence.size
-                var offset = 0
                 var attempts = 0
-                while (remaining > 0 && attempts < 4) {
-                    val written = track.write(floatSilence, offset, remaining, AudioTrack.WRITE_NON_BLOCKING)
+                while (attempts < 16) {
+                    val written = track.write(floatSilence, 0, floatSilence.size, AudioTrack.WRITE_NON_BLOCKING)
                     if (written <= 0) break
-                    offset += written
-                    remaining -= written
                     totalSamplesWritten += written
                     attempts++
                 }
@@ -1029,11 +1050,14 @@ class AudioTrackEngine(
         var outBuffer = FloatArray(actualBlockFrames * 2)
         var pcm16OutBuffer = ShortArray(actualBlockFrames * 2)
         var totalFramesWritten = 0L
+        var ignoreUnderrunsUntilNs = 0L
+        var hadPlaybackGlitch = false
         if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
             try {
                 totalFramesWritten = primeTrackBuffer(track, outBuffer, pcm16OutBuffer, activeIsPcm16)
                 track.play()
                 underrunBaseline.set(track.underrunCount)
+                ignoreUnderrunsUntilNs = System.nanoTime() + WARMUP_GRACE_NS
             } catch (_: Throwable) {
                 try { track.release() } catch (_: Throwable) { }
                 track = null
@@ -1501,6 +1525,7 @@ class AudioTrackEngine(
                             track.play()
                             val base = track.underrunCount
                             underrunBaseline.set(base)
+                            ignoreUnderrunsUntilNs = System.nanoTime() + WARMUP_GRACE_NS
                             lastObservedUnderruns = 0
                             underrunsAtLastAdapt = 0
                             restartBackoffMs = 60L
@@ -1644,6 +1669,7 @@ class AudioTrackEngine(
                             try {
                                 underrunBaseline.set(track.underrunCount)
                             } catch (_: Throwable) { }
+                            hadPlaybackGlitch = false
                             lastObservedUnderruns = 0
                             underrunsAtLastAdapt = 0
                         }
@@ -2115,9 +2141,12 @@ class AudioTrackEngine(
 
                 val procEndNs = System.nanoTime()
                 val blockDurationNs = (actualBlockFrames.toDouble() / currentSampleRate.toDouble()) * 1_000_000_000.0
-                val load = ((procEndNs - blockStartNs).toDouble() / blockDurationNs * 100.0).toFloat().coerceIn(0f, 100f)
-                cpuLoadEma = cpuLoadEma * 0.85f + load * 0.15f
-                cpuPeakHold = maxOf(load, cpuPeakHold * 0.96f)
+                val isAudiblyActive = isPlaying || isCountingIn || testSineEnabled || activeVoicesCount > 0 || blockMasterPeak > 0.0005f
+                val rawLoad = ((procEndNs - blockStartNs).toDouble() / blockDurationNs * 100.0).toFloat().coerceIn(0f, 100f)
+                // Évite que la préemption OS pendant un silence inactif (émulateur / démarrage à froid) fasse clignoter CPU en rouge
+                val effectiveLoad = if (isAudiblyActive) rawLoad else minOf(rawLoad, 15f)
+                cpuLoadEma = cpuLoadEma * 0.85f + effectiveLoad * 0.15f
+                cpuPeakHold = maxOf(effectiveLoad, cpuPeakHold * 0.96f)
 
                 drumsPeakHold = maxOf(blockDrumsPeak, drumsPeakHold * 0.86f)
                 bassPeakHold = maxOf(blockBassPeak, bassPeakHold * 0.86f)
@@ -2188,7 +2217,15 @@ class AudioTrackEngine(
                     currentRoute = outputRouteRef.get()
 
                     val rawUnderruns = try { activeTrack.underrunCount } catch (_: Throwable) { 0 }
+                    if (shouldReanchorUnderrunBaseline(nowNs, ignoreUnderrunsUntilNs, isAudiblyActive, hadPlaybackGlitch)) {
+                        underrunBaseline.set(rawUnderruns)
+                        lastObservedUnderruns = 0
+                        underrunsAtLastAdapt = 0
+                    }
                     val underruns = (rawUnderruns - underrunBaseline.get()).coerceAtLeast(0)
+                    if (underruns > 0 && isAudiblyActive) {
+                        hadPlaybackGlitch = true
+                    }
                     if (underruns < lastObservedUnderruns) {
                         lastObservedUnderruns = underruns
                         underrunsAtLastAdapt = underruns
@@ -2201,7 +2238,7 @@ class AudioTrackEngine(
                     val bufferLoadPct = computeBufferLoadPercent(queuedFrames, framesCount)
 
                     // Agrandissement automatique du tampon + escalade Stable (6->8->10->12x) + repli PCM 16 si nécessaire
-                    if (underruns > lastObservedUnderruns) {
+                    if (isAudiblyActive && underruns > lastObservedUnderruns) {
                         lastObservedUnderruns = underruns
                         var grownNow = false
                         if ((nowNs - lastAutoGrowNs) > AUTO_GROW_COOLDOWN_NS) {
@@ -2373,6 +2410,22 @@ class AudioTrackEngine(
             return ((queuedFrames.toFloat() / activeBufferFrames.toFloat()) * 100f).coerceIn(0f, 100f)
         }
 
+        /** Borne un argument flottant entrant en rejetant NaN / Infini vers une valeur sûre. */
+        fun clampFiniteArg(value: Float, defaultValue: Float, min: Float, max: Float): Float =
+            if (value.isFinite()) value.coerceIn(min, max) else defaultValue.coerceIn(min, max)
+
+        /**
+         * Ignore les micro-coupures de silence survenant pendant le démarrage à froid
+         * (émulateur / ART JIT) ou tant qu'aucun son n'est joué, afin d'éviter les faux voyants rouges.
+         */
+        fun shouldReanchorUnderrunBaseline(
+            nowNs: Long,
+            ignoreUntilNs: Long,
+            isAudiblyActive: Boolean,
+            hadPlaybackGlitch: Boolean,
+        ): Boolean = nowNs < ignoreUntilNs || (!isAudiblyActive && !hadPlaybackGlitch)
+
+        private const val WARMUP_GRACE_NS = 1_500_000_000L
         private const val MAX_ZERO_WRITE_RETRIES = 25
         private val EMPTY_SAMPLES = FloatArray(1)
     }

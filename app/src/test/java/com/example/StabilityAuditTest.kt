@@ -152,4 +152,66 @@ class StabilityAuditTest {
         fx.releaseUnusedBuffers(emptyList())
         assertEquals(0, fx.allocatedBufferBytes())
     }
+
+    @Test
+    fun sequencerAiGenerator_survivesShortOrTruncatedTracksAcrossAllModes() {
+        val shortSteps = List(3) { com.example.sequencer.StepData(index = it, active = it == 0) }
+        val shortTrack = com.example.sequencer.TrackData(padIndex = 0, steps = shortSteps, lengthSteps = 16)
+        val pat = com.example.sequencer.PatternData(id = "p_short", name = "Short", orderIndex = 0, tracks = listOf(shortTrack), lengthSteps = 16)
+        val proj = ProjectState(id = "short_proj", name = "Short", patterns = listOf(pat), activePatternId = pat.id)
+
+        com.example.ai.SeqAiMode.entries.forEach { mode ->
+            val res = com.example.ai.SequencerAiGenerator.applyLocalFallbackVariation(
+                project = proj,
+                targetPadIndices = listOf(0),
+                mode = mode,
+                intensity = com.example.ai.SeqAiIntensity.INTENSE,
+                seed = 42L,
+            )
+            assertEquals(3, res.project.activePattern!!.tracks[0].steps.size)
+        }
+    }
+
+    @Test
+    fun audioTrackEngine_clampFiniteArgRejectsNanAndInfinity() {
+        assertEquals(0.85f, com.example.audio.AudioTrackEngine.clampFiniteArg(Float.NaN, 0.85f, 0f, 1.2f), 0f)
+        assertEquals(0.85f, com.example.audio.AudioTrackEngine.clampFiniteArg(Float.POSITIVE_INFINITY, 0.85f, 0f, 1.2f), 0f)
+        assertEquals(0.85f, com.example.audio.AudioTrackEngine.clampFiniteArg(Float.NEGATIVE_INFINITY, 0.85f, 0f, 1.2f), 0f)
+        assertEquals(1.2f, com.example.audio.AudioTrackEngine.clampFiniteArg(5f, 0.85f, 0f, 1.2f), 0f)
+        assertEquals(0f, com.example.audio.AudioTrackEngine.clampFiniteArg(-2f, 0.85f, 0f, 1.2f), 0f)
+        assertEquals(0.75f, com.example.audio.AudioTrackEngine.clampFiniteArg(0.75f, 0.85f, 0f, 1.2f), 0f)
+    }
+
+    @Test
+    fun cloudAiEngine_slicePreviewTailHandlesShortAndLargeBuffers() {
+        val emptyVault = object : com.example.ai.ApiKeyVault {
+            override fun saveKey(providerId: String, rawKey: String) = Unit
+            override fun loadKey(providerId: String): String? = null
+            override fun hasKey(providerId: String): Boolean = false
+            override fun deleteKey(providerId: String) = Unit
+            override fun maskedPreview(providerId: String): String? = null
+        }
+        val engine = com.example.ai.CloudAiEngine(keyVault = emptyVault)
+        assertEquals("", engine.slicePreviewTail(StringBuilder(), 320))
+        assertEquals("abc", engine.slicePreviewTail(StringBuilder("abc"), 320))
+        val big = StringBuilder("x".repeat(500)).append("TAIL_END")
+        val tail = engine.slicePreviewTail(big, 320)
+        assertEquals(320, tail.length)
+        assertTrue(tail.endsWith("TAIL_END"))
+    }
+
+    @Test
+    fun audioTrackEngine_ignoresStartupAndIdleSilenceUnderrunsButTracksRealPlayback() {
+        val t0 = 1_000_000_000L
+        val graceEnd = t0 + 1_500_000_000L
+
+        // Pendant la grâce de démarrage (même si lecture demandée) -> ré-ancrer
+        assertTrue(com.example.audio.AudioTrackEngine.shouldReanchorUnderrunBaseline(t0 + 500_000_000L, graceEnd, true, false))
+        // Au repos silencieux sans glitch précédent -> ré-ancrer (évite faux voyant rouge au lancement)
+        assertTrue(com.example.audio.AudioTrackEngine.shouldReanchorUnderrunBaseline(graceEnd + 1L, graceEnd, false, false))
+        // En lecture active après démarrage -> NE PAS ré-ancrer (détecte les vraies coupures)
+        assertFalse(com.example.audio.AudioTrackEngine.shouldReanchorUnderrunBaseline(graceEnd + 1L, graceEnd, true, false))
+        // Après un vrai glitch en lecture -> conserver l'alerte même en pause jusqu'à réinitialisation
+        assertFalse(com.example.audio.AudioTrackEngine.shouldReanchorUnderrunBaseline(graceEnd + 1L, graceEnd, false, true))
+    }
 }

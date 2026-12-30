@@ -115,7 +115,8 @@ fun HeaderPerfMonitor(
         ramPct >= 65 -> tokens.accentWarning
         else -> tokens.accentSecondary
     }
-    val alertActive = stats.underrunCount > 0 || cpuPct >= 75 || stats.isClipping
+    val isSoundActive = stats.isPlaying || stats.activeVoices > 0 || stats.testSineEnabled
+    val alertActive = stats.underrunCount > 0 || (isSoundActive && cpuPct >= 75) || stats.isClipping
     val borderColor = if (alertActive) tokens.accentDanger.copy(alpha = 0.85f) else tokens.border
 
     val cdText = stringResource(

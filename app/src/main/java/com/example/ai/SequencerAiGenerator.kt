@@ -178,8 +178,9 @@ object SequencerAiGenerator {
 
         val updatedTracks = pattern.tracks.map { trk ->
             if (trk.padIndex !in targetSet) return@map trk
-            val len = trk.safeLength
             val steps = trk.steps.toMutableList()
+            val len = minOf(trk.safeLength, steps.size)
+            if (len <= 0) return@map trk
             val role = trk.padIndex % 8 // 0=Kick, 1=Snare, 2=CH, 3=OH, 4+=Perc/Clap/Tom
 
             when (mode) {
@@ -251,9 +252,11 @@ object SequencerAiGenerator {
                     }
                     // Assure au moins un accent syncopé si la probabilité n'a rien déplacé
                     if (changes == 0 && len >= 4) {
-                        val pick = listOf(1, 3, 6, 11, 14).filter { it < len }.random(rng)
-                        steps[pick] = steps[pick].copy(active = true, velocity = 0.78f, ratchet = 1)
-                        changes++
+                        val pick = listOf(1, 3, 6, 11, 14).filter { it < len }.randomOrNull(rng)
+                        if (pick != null) {
+                            steps[pick] = steps[pick].copy(active = true, velocity = 0.78f, ratchet = 1)
+                            changes++
+                        }
                     }
                 }
                 SeqAiMode.VARIATION -> {
