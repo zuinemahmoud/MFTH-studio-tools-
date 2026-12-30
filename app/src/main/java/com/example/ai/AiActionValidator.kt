@@ -140,6 +140,14 @@ object AiActionValidator {
         return out
     }
 
+    private fun safeFiniteFloat(obj: JSONObject, key: String, defaultValue: Float, min: Float, max: Float): Float {
+        val raw = obj.optDouble(key, defaultValue.toDouble()).toFloat()
+        return if (raw.isFinite()) raw.coerceIn(min, max) else defaultValue.coerceIn(min, max)
+    }
+
+    private fun clampFinite(value: Float, defaultValue: Float, min: Float, max: Float): Float =
+        if (value.isFinite()) value.coerceIn(min, max) else defaultValue.coerceIn(min, max)
+
     private fun parseSingleAction(obj: JSONObject): AiAction? {
         return when (obj.optString("type").trim().lowercase()) {
             "set_tempo", "tempo" -> {
@@ -175,7 +183,7 @@ object AiActionValidator {
                 val pid = obj.optString("param_id").trim()
                 val desc = ParameterRegistry.get(pid) ?: return null
                 if (!obj.has("value")) return null
-                val v = obj.optDouble("value", 0.5).toFloat().coerceIn(0f, 1f)
+                val v = safeFiniteFloat(obj, "value", 0.5f, 0f, 1f)
                 AiAction.SetParameter(pid, v, desc.label)
             }
             "set_drum_step" -> {
@@ -183,7 +191,7 @@ object AiActionValidator {
                 val step = obj.optInt("step_index", -1)
                 if (pad !in 0 until TOTAL_PADS || step !in 0 until MAX_STEPS) return null
                 val active = obj.optBoolean("active", true)
-                val vel = obj.optDouble("velocity", 0.85).toFloat().coerceIn(0.1f, 1f)
+                val vel = safeFiniteFloat(obj, "velocity", 0.85f, 0.1f, 1f)
                 AiAction.SetDrumStep(pad, step, active, vel)
             }
             "clear_track" -> {
@@ -198,8 +206,8 @@ object AiActionValidator {
                 val midi = obj.optInt("midi_note", 36).coerceIn(24, 64)
                 val accent = obj.optBoolean("accent", false)
                 val slide = obj.optBoolean("slide", false)
-                val vel = obj.optDouble("velocity", 0.85).toFloat().coerceIn(0.1f, 1f)
-                val gate = obj.optDouble("gate", 0.85).toFloat().coerceIn(0.2f, 4.0f)
+                val vel = safeFiniteFloat(obj, "velocity", 0.85f, 0.1f, 1f)
+                val gate = safeFiniteFloat(obj, "gate", 0.85f, 0.2f, 4.0f)
                 AiAction.SetBassStep(step, active, midi, accent, slide, vel, gate)
             }
             "set_synth_step" -> {
@@ -208,8 +216,8 @@ object AiActionValidator {
                 val active = obj.optBoolean("active", true)
                 val deg = obj.optInt("chord_degree", 0).coerceIn(0, 6)
                 val isChord = obj.optBoolean("is_chord", true)
-                val vel = obj.optDouble("velocity", 0.78).toFloat().coerceIn(0.1f, 1f)
-                val gate = obj.optDouble("gate", 2.0).toFloat().coerceIn(0.25f, 8.0f)
+                val vel = safeFiniteFloat(obj, "velocity", 0.78f, 0.1f, 1f)
+                val gate = safeFiniteFloat(obj, "gate", 2.0f, 0.25f, 8.0f)
                 AiAction.SetSynthStep(step, active, deg, isChord, vel, gate)
             }
             "set_fx_bypass" -> {
@@ -222,7 +230,7 @@ object AiActionValidator {
             "set_mixer_volume" -> {
                 val busId = obj.optString("bus_id").trim().lowercase()
                 val bus = MixerBus.entries.firstOrNull { it.id == busId } ?: return null
-                val vol = obj.optDouble("volume", 0.85).toFloat().coerceIn(0f, 1.2f)
+                val vol = safeFiniteFloat(obj, "volume", 0.85f, 0f, 1.2f)
                 AiAction.SetMixerVolume(bus, vol)
             }
             "assign_library_sample" -> {
@@ -265,14 +273,17 @@ object AiActionValidator {
                 is AiAction.SetSynthPreset -> current.copy(
                     synthParams = action.preset.params(current.synthParams.rootNote, current.synthParams.scale),
                 )
-                is AiAction.SetScale -> current.copy(
-                    bassParams = current.bassParams.copy(rootNote = action.rootNote, scale = action.scale),
-                    synthParams = current.synthParams.copy(rootNote = action.rootNote, scale = action.scale),
-                )
+                is AiAction.SetScale -> {
+                    val safeRoot = ((action.rootNote % 12) + 12) % 12
+                    current.copy(
+                        bassParams = current.bassParams.copy(rootNote = safeRoot, scale = action.scale),
+                        synthParams = current.synthParams.copy(rootNote = safeRoot, scale = action.scale),
+                    )
+                }
                 is AiAction.SetParameter -> ParameterRegistry.applyNormalizedToProject(
                     current,
                     action.paramId,
-                    action.normalizedValue,
+                    clampFinite(action.normalizedValue, 0.5f, 0f, 1f),
                 )
                 is AiAction.SetDrumStep -> {
                     val pat = current.activePattern ?: continue
@@ -283,7 +294,7 @@ object AiActionValidator {
                     if (action.stepIndex !in steps.indices) continue
                     steps[action.stepIndex] = steps[action.stepIndex].copy(
                         active = action.active,
-                        velocity = action.velocity.coerceIn(0.1f, 1f),
+                        velocity = clampFinite(action.velocity, 0.85f, 0.1f, 1f),
                     )
                     tracks[action.padIndex] = trk.copy(steps = steps)
                     val updatedPat = pat.copy(tracks = tracks)
@@ -308,10 +319,10 @@ object AiActionValidator {
                         active = action.active,
                         midiNote = qMidi,
                         centsOffset = qCents,
-                        velocity = action.velocity.coerceIn(0.1f, 1f),
+                        velocity = clampFinite(action.velocity, 0.85f, 0.1f, 1f),
                         accent = action.accent,
                         slide = action.slide,
-                        gateSteps = action.gateSteps.coerceIn(0.2f, 4.0f),
+                        gateSteps = clampFinite(action.gateSteps, 0.85f, 0.2f, 4.0f),
                     )
                     current.copy(bassPattern = current.bassPattern.copy(steps = steps))
                 }
@@ -322,8 +333,8 @@ object AiActionValidator {
                         active = action.active,
                         chordDegree = action.chordDegree.coerceIn(0, 6),
                         isChord = action.isChord,
-                        velocity = action.velocity.coerceIn(0.1f, 1f),
-                        gateSteps = action.gateSteps.coerceIn(0.25f, 8.0f),
+                        velocity = clampFinite(action.velocity, 0.78f, 0.1f, 1f),
+                        gateSteps = clampFinite(action.gateSteps, 2.0f, 0.25f, 8.0f),
                     )
                     current.copy(synthPattern = current.synthPattern.copy(steps = steps))
                 }
@@ -342,10 +353,11 @@ object AiActionValidator {
                     current.copy(fxRack = rack)
                 }
                 is AiAction.SetMixerVolume -> {
+                    val safeVol = clampFinite(action.volume, 0.85f, 0f, 1.2f)
                     val channels = current.mixerChannels.map { ch ->
-                        if (ch.bus == action.bus) ch.copy(volume = action.volume.coerceIn(0f, 1.2f)) else ch
+                        if (ch.bus == action.bus) ch.copy(volume = safeVol) else ch
                     }
-                    val mg = if (action.bus == MixerBus.MASTER) action.volume.coerceIn(0f, 1.2f) else current.masterGain
+                    val mg = if (action.bus == MixerBus.MASTER) safeVol else current.masterGain
                     current.copy(mixerChannels = channels, masterGain = mg)
                 }
                 is AiAction.AssignLibrarySample -> {
@@ -370,8 +382,9 @@ object AiActionValidator {
                     if (pat == null) {
                         current
                     } else {
+                        val safeSec = action.durationSeconds.coerceIn(8, 600)
                         val barSec = (60.0 / current.bpm.coerceIn(MIN_BPM, MAX_BPM)) * pat.timeSignature.numerator.coerceAtLeast(1)
-                        val barsNeeded = kotlin.math.ceil(action.durationSeconds / barSec.coerceAtLeast(0.5))
+                        val barsNeeded = kotlin.math.ceil(safeSec / barSec.coerceAtLeast(0.5))
                             .toInt()
                             .coerceIn(1, 64)
                         val songList = listOf(
@@ -382,7 +395,7 @@ object AiActionValidator {
                                 repeats = barsNeeded,
                             ),
                         )
-                        current.copy(songChain = songList, songMode = action.durationSeconds >= 20)
+                        current.copy(songChain = songList, songMode = safeSec >= 20)
                     }
                 }
                 is AiAction.SetMasteringProfile -> {

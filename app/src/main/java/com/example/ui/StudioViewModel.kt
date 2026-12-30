@@ -162,6 +162,7 @@ data class AudioHealthSnapshot(
     val isClipping: Boolean = false,
     val underrunCount: Int = 0,
     val highCpu: Boolean = false,
+    val cpuLoadBucket: Int = 0,
 )
 
 data class StudioUiState(
@@ -370,18 +371,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (_isPlayingFlow.value != st.isPlaying) {
                     _isPlayingFlow.value = st.isPlaying
                 }
-                val highCpu = st.cpuLoadPercent > 65f
+                val highCpu = st.cpuLoadPercent >= 65f
+                val cpuBucket = (((st.cpuLoadPercent.toInt().coerceIn(0, 100)) + 2) / 5) * 5
                 val prev = _audioHealthSnapshot.value
                 if (prev.isPlaying != st.isPlaying ||
                     prev.isClipping != st.isClipping ||
                     prev.underrunCount != st.underrunCount ||
-                    prev.highCpu != highCpu
+                    prev.highCpu != highCpu ||
+                    prev.cpuLoadBucket != cpuBucket
                 ) {
                     _audioHealthSnapshot.value = AudioHealthSnapshot(
                         isPlaying = st.isPlaying,
                         isClipping = st.isClipping,
                         underrunCount = st.underrunCount,
                         highCpu = highCpu,
+                        cpuLoadBucket = cpuBucket,
                     )
                 }
                 val count = st.patternAdvanceCount
@@ -1198,9 +1202,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Réglages Phase 1 / Diagnostic ----
 
     fun setBufferFrames(frames: Int) {
+        val snapped = com.example.audio.AudioTrackEngine.snapBufferFrames(frames)
+        if (_uiState.value.settings.bufferFrames == snapped) return
+        _uiState.update { it.copy(settings = it.settings.copy(bufferFrames = snapped)) }
+        audioEngine.setBufferFrames(snapped)
         viewModelScope.launch {
-            settingsStore.setBufferFrames(frames)
-            audioEngine.setBufferFrames(frames)
+            settingsStore.setBufferFrames(snapped)
         }
     }
 
@@ -2482,7 +2489,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val curSettings = _uiState.value.settings
         val curBuf = curSettings.bufferFrames
         val curMult = curSettings.audioBurstMultiplier
-        if (currentStats.underrunCount >= 2 && (curSettings.lowLatencyMode || curBuf < 1024 || curMult < 10 || !currentStats.isEcoMode)) {
+        val needsProtection = currentStats.underrunCount >= 2 || currentStats.cpuLoadPercent >= 80f
+        if (needsProtection && (curSettings.lowLatencyMode || curBuf < 1024 || curMult < 10 || !currentStats.isEcoMode)) {
             val safeBuf = maxOf(curBuf, 1024).coerceAtMost(2048)
             val safeMult = maxOf(curMult, 10).coerceAtMost(12)
             audioEngine.setPerformanceTierPref("eco_2gb")

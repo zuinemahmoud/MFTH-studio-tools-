@@ -412,98 +412,111 @@ fun TransportBar(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            // Ligne secondaire : BPM / TAP / Swing / Métronome / Décompte / Song
+            // Ligne secondaire : chips transport défilables + moniteur CPU/BUF épinglé à droite
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                // Contrôle BPM compact mais 48dp accessible
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(tokens.surfaceElevated)
-                        .border(1.dp, tokens.border, RoundedCornerShape(8.dp)),
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
                 ) {
-                    IconButton(
-                        onClick = { onBpmChange((bpm - 1).coerceAtLeast(MIN_BPM)) },
-                        modifier = Modifier.testTag("bpm_minus_button"),
-                    ) {
-                        Icon(
-                            Icons.Filled.Remove,
-                            contentDescription = "BPM -1",
-                            tint = tokens.textSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Box(
-                        contentAlignment = Alignment.Center,
+                    // Contrôle BPM compact mais 48dp accessible
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clickable { showBpmDialog = true }
-                            .padding(horizontal = 4.dp)
-                            .testTag("bpm_value_button"),
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.surfaceElevated)
+                            .border(1.dp, tokens.border, RoundedCornerShape(8.dp)),
                     ) {
-                        Text(
-                            text = "$bpm ${stringResource(R.string.transport_bpm_unit)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.accentPrimary,
-                        )
+                        IconButton(
+                            onClick = { onBpmChange((bpm - 1).coerceAtLeast(MIN_BPM)) },
+                            modifier = Modifier.testTag("bpm_minus_button"),
+                        ) {
+                            Icon(
+                                Icons.Filled.Remove,
+                                contentDescription = "BPM -1",
+                                tint = tokens.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { showBpmDialog = true }
+                                .padding(horizontal = 4.dp)
+                                .testTag("bpm_value_button"),
+                        ) {
+                            Text(
+                                text = "$bpm ${stringResource(R.string.transport_bpm_unit)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.accentPrimary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onBpmChange((bpm + 1).coerceAtMost(MAX_BPM)) },
+                            modifier = Modifier.testTag("bpm_plus_button"),
+                        ) {
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = "BPM +1",
+                                tint = tokens.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = { onBpmChange((bpm + 1).coerceAtMost(MAX_BPM)) },
-                        modifier = Modifier.testTag("bpm_plus_button"),
-                    ) {
-                        Icon(
-                            Icons.Filled.Add,
-                            contentDescription = "BPM +1",
-                            tint = tokens.textSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+
+                    TransportChip(
+                        label = stringResource(R.string.transport_tap),
+                        active = false,
+                        accent = tokens.accentPrimary,
+                        onClick = onTapTempo,
+                        testTag = "tap_tempo_button",
+                    )
+                    TransportChip(
+                        label = stringResource(R.string.transport_swing_label, swingPercent),
+                        active = swingPercent > 50,
+                        accent = tokens.accentWarning,
+                        onClick = { showSwingDialog = true },
+                        testTag = "swing_button",
+                    )
+                    TransportChip(
+                        label = stringResource(R.string.transport_metronome),
+                        active = metronomeEnabled,
+                        accent = tokens.accentSuccess,
+                        onClick = onToggleMetronome,
+                        testTag = "metronome_button",
+                        leadingDot = true,
+                    )
+                    TransportChip(
+                        label = stringResource(R.string.transport_count_in),
+                        active = countInEnabled,
+                        accent = tokens.accentSecondary,
+                        onClick = onToggleCountIn,
+                        testTag = "count_in_button",
+                    )
+                    TransportChip(
+                        label = stringResource(
+                            if (songMode) R.string.transport_song_mode else R.string.transport_pattern_mode,
+                        ),
+                        active = songMode,
+                        accent = tokens.accentPrimary,
+                        onClick = onToggleSongMode,
+                        testTag = "song_mode_button",
+                    )
                 }
 
-                TransportChip(
-                    label = stringResource(R.string.transport_tap),
-                    active = false,
-                    accent = tokens.accentPrimary,
-                    onClick = onTapTempo,
-                    testTag = "tap_tempo_button",
-                )
-                TransportChip(
-                    label = stringResource(R.string.transport_swing_label, swingPercent),
-                    active = swingPercent > 50,
-                    accent = tokens.accentWarning,
-                    onClick = { showSwingDialog = true },
-                    testTag = "swing_button",
-                )
-                TransportChip(
-                    label = stringResource(R.string.transport_metronome),
-                    active = metronomeEnabled,
-                    accent = tokens.accentSuccess,
-                    onClick = onToggleMetronome,
-                    testTag = "metronome_button",
-                    leadingDot = true,
-                )
-                TransportChip(
-                    label = stringResource(R.string.transport_count_in),
-                    active = countInEnabled,
-                    accent = tokens.accentSecondary,
-                    onClick = onToggleCountIn,
-                    testTag = "count_in_button",
-                )
-                TransportChip(
-                    label = stringResource(
-                        if (songMode) R.string.transport_song_mode else R.string.transport_pattern_mode,
-                    ),
-                    active = songMode,
-                    accent = tokens.accentPrimary,
-                    onClick = onToggleSongMode,
-                    testTag = "song_mode_button",
+                // Moniteur temps réel CPU & tampon audio toujours visible
+                HeaderPerfMonitor(
+                    stats = stats,
+                    onOpenDiagnostic = onOpenDiagnostic,
+                    onStabilizeAudio = onStabilizeAudio,
                 )
             }
         }

@@ -55,7 +55,7 @@ object SmartFloatingAdvisor {
         controlMode: AiControlMode = AiControlMode.ASSISTED,
     ): SmartRecommendation {
         // Priorité 1 : santé audio critique (saturation, coupures ou surcharge DSP) — actif même en Manuel
-        if (isClipping || underrunCount >= 3 || cpuLoadPercent >= 90) {
+        if (isClipping || underrunCount >= 3 || cpuLoadPercent >= 80) {
             val detail = when {
                 isClipping -> "Saturation master détectée"
                 underrunCount >= 3 -> "$underrunCount xruns détectés"

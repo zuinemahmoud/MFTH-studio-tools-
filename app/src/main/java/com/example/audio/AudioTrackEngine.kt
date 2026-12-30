@@ -125,6 +125,7 @@ class AudioTrackEngine(
 
     @Volatile private var running = false
     @Volatile private var restartRequested = false
+    @Volatile private var dynamicBufferFramesPending = -1
     @Volatile private var targetBufferFrames = initialBufferFrames.coerceIn(128, 4096)
     @Volatile private var lowLatencyMode = initialLowLatency
     @Volatile private var targetBurstMultiplier = initialBurstMult
@@ -504,10 +505,10 @@ class AudioTrackEngine(
     }
 
     override fun setBufferFrames(frames: Int) {
-        val next = frames.coerceIn(128, 4096)
+        val next = snapBufferFrames(frames)
         if (next != targetBufferFrames) {
             targetBufferFrames = next
-            restartRequested = true
+            dynamicBufferFramesPending = next
         }
     }
 
@@ -728,15 +729,18 @@ class AudioTrackEngine(
      */
     private fun computeRenderBlockFrames(requestedFrames: Int, lowLatency: Boolean, burstMult: Int = targetBurstMultiplier): Int {
         val base = nativeBurstFrames.coerceIn(64, 512)
+        val req = requestedFrames.coerceIn(128, 1024)
         val targetChunk = when {
-            lowLatency -> minOf(base, 256).coerceAtLeast(128)
-            activeTier == AudioPerformanceTier.ECO_2GB -> 256
-            requestedFrames <= 512 -> 256
-            burstMult >= 10 -> 512
-            else -> 384
+            lowLatency -> minOf(req, base, 256).coerceAtLeast(128)
+            req <= 192 -> 128
+            req <= 320 -> 192
+            req <= 512 -> 256
+            activeTier == AudioPerformanceTier.ECO_2GB -> minOf(req, 512)
+            burstMult >= 10 -> minOf(req, 512)
+            else -> minOf(req, 384)
         }
-        val mult = ((targetChunk + base - 1) / base).coerceIn(1, 4)
-        return (mult * base).coerceIn(128, 512)
+        val snapped = ((targetChunk + 63) / 64) * 64
+        return snapped.coerceIn(128, 512)
     }
 
     private fun requestAudioFocusIfNeeded() {
@@ -838,7 +842,8 @@ class AudioTrackEngine(
         floatSilence: FloatArray,
         pcm16Silence: ShortArray,
         isPcm16: Boolean,
-    ) {
+    ): Long {
+        var totalSamplesWritten = 0L
         try {
             if (isPcm16) {
                 pcm16Silence.fill(0)
@@ -850,6 +855,7 @@ class AudioTrackEngine(
                     if (written <= 0) break
                     offset += written
                     remaining -= written
+                    totalSamplesWritten += written
                     attempts++
                 }
             } else {
@@ -862,10 +868,12 @@ class AudioTrackEngine(
                     if (written <= 0) break
                     offset += written
                     remaining -= written
+                    totalSamplesWritten += written
                     attempts++
                 }
             }
         } catch (_: Throwable) { }
+        return totalSamplesWritten / 2L
     }
 
     private fun buildAudioTrack(requestedFrames: Int, lowLatency: Boolean, burstMult: Int): AudioTrack {
@@ -1020,9 +1028,10 @@ class AudioTrackEngine(
         var actualBlockFrames = computeRenderBlockFrames(targetBufferFrames, lowLatencyMode, targetBurstMultiplier)
         var outBuffer = FloatArray(actualBlockFrames * 2)
         var pcm16OutBuffer = ShortArray(actualBlockFrames * 2)
+        var totalFramesWritten = 0L
         if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
             try {
-                primeTrackBuffer(track, outBuffer, pcm16OutBuffer, activeIsPcm16)
+                totalFramesWritten = primeTrackBuffer(track, outBuffer, pcm16OutBuffer, activeIsPcm16)
                 track.play()
                 underrunBaseline.set(track.underrunCount)
             } catch (_: Throwable) {
@@ -1072,6 +1081,7 @@ class AudioTrackEngine(
         var cachedUsedMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).toInt().coerceAtLeast(0)
         var cachedMaxMb = (runtime.maxMemory() / (1024L * 1024L)).toInt().coerceAtLeast(1)
         var cpuLoadEma = 0f
+        var cpuPeakHold = 0f
         var lastObservedUnderruns = 0
         var underrunsAtLastAdapt = 0
         var lastAutoGrowNs = 0L
@@ -1437,6 +1447,36 @@ class AudioTrackEngine(
 
         try {
             while (running) {
+                // Ajustement dynamique du tampon en direct (zéro coupure / zéro recréation AudioTrack)
+                val pendingBuf = dynamicBufferFramesPending
+                if (pendingBuf > 0 && track != null && track.state == AudioTrack.STATE_INITIALIZED) {
+                    dynamicBufferFramesPending = -1
+                    val nextBlock = computeRenderBlockFrames(pendingBuf, lowLatencyMode, targetBurstMultiplier)
+                    if (nextBlock != actualBlockFrames) {
+                        actualBlockFrames = nextBlock
+                        outBuffer = FloatArray(actualBlockFrames * 2)
+                        pcm16OutBuffer = ShortArray(actualBlockFrames * 2)
+                    }
+                    val bytesPerFrame = if (activeIsPcm16) BYTES_PER_STEREO_PCM16_FRAME else BYTES_PER_STEREO_FLOAT_FRAME
+                    val encoding = if (activeIsPcm16) AudioFormat.ENCODING_PCM_16BIT else AudioFormat.ENCODING_PCM_FLOAT
+                    val minBytes = try {
+                        AudioTrack.getMinBufferSize(currentSampleRate, AudioFormat.CHANNEL_OUT_STEREO, encoding)
+                    } catch (_: Throwable) {
+                        -1
+                    }
+                    val minHardwareFrames = if (minBytes > 0) minBytes / bytesPerFrame else 256
+                    val capFrames = try { track.bufferCapacityInFrames } catch (_: Throwable) { pendingBuf }
+                    val safeRequested = maxOf(pendingBuf, minHardwareFrames)
+                    if (safeRequested > capFrames) {
+                        restartRequested = true
+                    } else {
+                        val applied = try { track.setBufferSizeInFrames(safeRequested) } catch (_: Throwable) { -1 }
+                        if (applied < 0) {
+                            restartRequested = true
+                        }
+                    }
+                }
+
                 if (restartRequested || track == null || track.state != AudioTrack.STATE_INITIALIZED) {
                     restartRequested = false
                     try {
@@ -1457,7 +1497,7 @@ class AudioTrackEngine(
                     dcPrevInR = 0f; dcPrevOutR = 0f
                     if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
                         try {
-                            primeTrackBuffer(track, outBuffer, pcm16OutBuffer, activeIsPcm16)
+                            totalFramesWritten = primeTrackBuffer(track, outBuffer, pcm16OutBuffer, activeIsPcm16)
                             track.play()
                             val base = track.underrunCount
                             underrunBaseline.set(base)
@@ -2077,6 +2117,7 @@ class AudioTrackEngine(
                 val blockDurationNs = (actualBlockFrames.toDouble() / currentSampleRate.toDouble()) * 1_000_000_000.0
                 val load = ((procEndNs - blockStartNs).toDouble() / blockDurationNs * 100.0).toFloat().coerceIn(0f, 100f)
                 cpuLoadEma = cpuLoadEma * 0.85f + load * 0.15f
+                cpuPeakHold = maxOf(load, cpuPeakHold * 0.96f)
 
                 drumsPeakHold = maxOf(blockDrumsPeak, drumsPeakHold * 0.86f)
                 bassPeakHold = maxOf(blockBassPeak, bassPeakHold * 0.86f)
@@ -2121,6 +2162,7 @@ class AudioTrackEngine(
                     }
                     zeroRetries = 0
                     offset += written
+                    totalFramesWritten += written / 2L
                 }
                 if (writeFailed) {
                     consecutiveWriteFailures++
@@ -2153,6 +2195,10 @@ class AudioTrackEngine(
                     }
                     var framesCount = try { activeTrack.bufferSizeInFrames } catch (_: Throwable) { actualBlockFrames }
                     if (framesCount < 1) framesCount = actualBlockFrames
+                    val capacityFrames = try { activeTrack.bufferCapacityInFrames } catch (_: Throwable) { framesCount }
+                    val headFrames = try { activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL } catch (_: Throwable) { 0L }
+                    val queuedFrames = computeQueuedFrames(totalFramesWritten, headFrames, framesCount)
+                    val bufferLoadPct = computeBufferLoadPercent(queuedFrames, framesCount)
 
                     // Agrandissement automatique du tampon + escalade Stable (6->8->10->12x) + repli PCM 16 si nécessaire
                     if (underruns > lastObservedUnderruns) {
@@ -2265,6 +2311,9 @@ class AudioTrackEngine(
                         fxBufferKb = fxRamKb,
                         audioFormatId = formatPrefId,
                         isEcoMode = activeTier == AudioPerformanceTier.ECO_2GB,
+                        cpuPeakPercent = cpuPeakHold,
+                        bufferCapacityFrames = capacityFrames,
+                        bufferLoadPercent = bufferLoadPct,
                     )
                 }
             }
@@ -2289,6 +2338,41 @@ class AudioTrackEngine(
         private const val AUTO_GROW_COOLDOWN_NS = 800_000_000L
         private const val AUTO_ADAPT_COOLDOWN_NS = 3_000_000_000L
         private const val FOCUS_RETRY_COOLDOWN_NS = 2_000_000_000L
+        const val MIN_USER_BUFFER_FRAMES = 128
+        const val MAX_USER_BUFFER_FRAMES = 1024
+        const val BUFFER_STEP_FRAMES = 64
+
+        /** Aligne une taille de tampon demandée sur un pas propre de 64 échantillons dans [128..1024]. */
+        fun snapBufferFrames(frames: Int): Int {
+            val clamped = frames.coerceIn(MIN_USER_BUFFER_FRAMES, MAX_USER_BUFFER_FRAMES)
+            val snapped = ((clamped + BUFFER_STEP_FRAMES / 2) / BUFFER_STEP_FRAMES) * BUFFER_STEP_FRAMES
+            return snapped.coerceIn(MIN_USER_BUFFER_FRAMES, MAX_USER_BUFFER_FRAMES)
+        }
+
+        /** Calcule le nombre de frames encore en attente dans le tampon circulaire AudioTrack. */
+        fun computeQueuedFrames(
+            totalFramesWritten: Long,
+            playbackHeadFrames: Long,
+            activeBufferFrames: Int,
+        ): Long {
+            if (activeBufferFrames <= 0 || totalFramesWritten <= 0L) return 0L
+            val written32 = totalFramesWritten and 0xFFFFFFFFL
+            val head32 = playbackHeadFrames and 0xFFFFFFFFL
+            val rawDiff = written32 - head32
+            return when {
+                rawDiff < -activeBufferFrames.toLong() * 4L ->
+                    (rawDiff + 0x1_0000_0000L).coerceIn(0L, activeBufferFrames.toLong())
+                rawDiff <= 0L -> 0L
+                else -> rawDiff.coerceIn(0L, activeBufferFrames.toLong())
+            }
+        }
+
+        /** Convertit les frames en attente en pourcentage de remplissage du tampon [0..100]. */
+        fun computeBufferLoadPercent(queuedFrames: Long, activeBufferFrames: Int): Float {
+            if (activeBufferFrames <= 0) return 0f
+            return ((queuedFrames.toFloat() / activeBufferFrames.toFloat()) * 100f).coerceIn(0f, 100f)
+        }
+
         private const val MAX_ZERO_WRITE_RETRIES = 25
         private val EMPTY_SAMPLES = FloatArray(1)
     }

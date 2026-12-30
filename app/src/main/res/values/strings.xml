@@ -34,6 +34,19 @@
     <string name="transport_bpm_dialog_title">Tempo (40 à 240 BPM)</string>
     <string name="transport_swing_dialog_title">Swing (50%% à 75%%)</string>
     <string name="transport_master_gain">Master</string>
+    <string name="header_perf_cpu_short">CPU</string>
+    <string name="header_perf_buf_short">BUF</string>
+    <string name="header_perf_cd">Moniteur temps réel : CPU %1$d%%, tampon %2$d%% (%3$d éch.), %4$d coupures</string>
+    <string name="header_perf_title">Moniteur temps réel</string>
+    <string name="header_perf_cpu_detail">CPU DSP · Crête %1$d%%</string>
+    <string name="header_perf_voices_fmt">%1$d/%2$d voix</string>
+    <string name="header_perf_buf_detail">Tampon audio · %1$d/%2$d éch.</string>
+    <string name="header_perf_buf_no_cap">Tampon audio · %1$d éch.</string>
+    <string name="header_perf_latency_fmt">≈ %1$.1f ms</string>
+    <string name="header_perf_underruns_fmt">Coupures : %1$d</string>
+    <string name="header_perf_ram_detail">Mémoire JVM · %1$d/%2$d Mo</string>
+    <string name="header_perf_open_diag">Tampon &amp; Diag</string>
+    <string name="header_perf_stabilize">Stabiliser</string>
 
     <!-- Actions génériques -->
     <string name="action_ok">OK</string>
@@ -170,6 +183,10 @@
     <string name="diag_panic">PANIC (Couper tout)</string>
     <string name="diag_settings_title">Réglages audio &amp; studio</string>
     <string name="diag_buffer_frames">Tampon audio</string>
+    <string name="diag_buffer_value_fmt">%1$d éch. ≈ %2$.1f ms</string>
+    <string name="diag_buffer_hw_fmt">Actif matériel : %1$d éch.</string>
+    <string name="diag_buffer_chip_fmt">%1$d éch.</string>
+    <string name="diag_buffer_hint">Ajustement à chaud sans coupure · Plus bas = latence réduite · Plus haut = moins de grésillements (2–4 Go RAM)</string>
     <string name="diag_haptics">Vibrations tactiles</string>
     <string name="diag_velocity_curve">Courbe de vélocité</string>
     <string name="diag_vel_linear">Linéaire</string>

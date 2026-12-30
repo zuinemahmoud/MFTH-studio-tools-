@@ -235,4 +235,45 @@ class AudioEngineRebuildTest {
         assertTrue("Signal must stay strictly limited <= 0.996: peak=$peak", peak <= 0.996f)
         assertTrue("Eco mode DSP load should be very fast (< 35%), got ${"%.2f".format(loadPct)}%", loadPct < 35.0)
     }
+
+    @Test
+    fun snapBufferFrames_clampsAndAlignsTo64SampleSteps() {
+        assertEquals(128, com.example.audio.AudioTrackEngine.snapBufferFrames(0))
+        assertEquals(128, com.example.audio.AudioTrackEngine.snapBufferFrames(64))
+        assertEquals(128, com.example.audio.AudioTrackEngine.snapBufferFrames(-512))
+        assertEquals(1024, com.example.audio.AudioTrackEngine.snapBufferFrames(2048))
+        assertEquals(1024, com.example.audio.AudioTrackEngine.snapBufferFrames(1025))
+
+        listOf(128, 256, 512, 768, 1024).forEach { preset ->
+            assertEquals(preset, com.example.audio.AudioTrackEngine.snapBufferFrames(preset))
+        }
+
+        assertEquals(128, com.example.audio.AudioTrackEngine.snapBufferFrames(150))
+        assertEquals(192, com.example.audio.AudioTrackEngine.snapBufferFrames(170))
+        assertEquals(512, com.example.audio.AudioTrackEngine.snapBufferFrames(500))
+        assertEquals(1024, com.example.audio.AudioTrackEngine.snapBufferFrames(1000))
+    }
+
+    @Test
+    fun bufferLoadCalculations_handleNormalWrapJitterAndBounds() {
+        // Cas nominal : 450 frames en attente sur un tampon de 512 frames (~87.9 %)
+        val queued = com.example.audio.AudioTrackEngine.computeQueuedFrames(10_000L, 9_550L, 512)
+        assertEquals(450L, queued)
+        assertEquals(87.89f, com.example.audio.AudioTrackEngine.computeBufferLoadPercent(queued, 512), 0.05f)
+
+        // Légère avance HAL (jitter négatif faible) : ramené à 0 plutôt qu'à ~2^32
+        assertEquals(0L, com.example.audio.AudioTrackEngine.computeQueuedFrames(10_000L, 10_016L, 512))
+
+        // Débordement 32 bits (wrap-around après ~24 h à 48 kHz)
+        val wrappedQueued = com.example.audio.AudioTrackEngine.computeQueuedFrames(0x1_0000_0078L, 0xFFFF_FEF0L, 512)
+        assertEquals(392L, wrappedQueued)
+
+        // Bornes de sécurité
+        assertEquals(0L, com.example.audio.AudioTrackEngine.computeQueuedFrames(0L, 0L, 512))
+        assertEquals(0L, com.example.audio.AudioTrackEngine.computeQueuedFrames(500L, 0L, 0))
+        assertEquals(512L, com.example.audio.AudioTrackEngine.computeQueuedFrames(2_000L, 1_000L, 512))
+        assertEquals(0f, com.example.audio.AudioTrackEngine.computeBufferLoadPercent(100L, 0), 0f)
+        assertEquals(100f, com.example.audio.AudioTrackEngine.computeBufferLoadPercent(1024L, 512), 0f)
+        assertEquals(0f, com.example.audio.AudioTrackEngine.computeBufferLoadPercent(-10L, 512), 0f)
+    }
 }

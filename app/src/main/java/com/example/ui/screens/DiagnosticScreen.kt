@@ -447,26 +447,88 @@ fun DiagnosticScreen(
                 }
             }
 
-            // Taille tampon
-            Text(stringResource(R.string.diag_buffer_frames), style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                listOf(128, 256, 512, 1024, 2048).forEach { frames ->
-                    FilterChip(
-                        selected = settings.bufferFrames == frames,
-                        onClick = { onBufferFramesChange(frames) },
-                        label = { Text("$frames fr", style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.25f),
-                            selectedLabelColor = tokens.accentPrimary,
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("diag_buffer_$frames"),
+            // Taille tampon audio dynamique (128 à 1024 échantillons, pas de 64)
+            val clampedBufferFrames = settings.bufferFrames.coerceIn(
+                com.example.audio.AudioTrackEngine.MIN_USER_BUFFER_FRAMES,
+                com.example.audio.AudioTrackEngine.MAX_USER_BUFFER_FRAMES,
+            )
+            val estBufferMs = clampedBufferFrames * 1000f / liveStats.sampleRate.coerceAtLeast(8000)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        stringResource(R.string.diag_buffer_frames),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary,
+                    )
+                    Text(
+                        text = stringResource(R.string.diag_buffer_value_fmt, clampedBufferFrames, estBufferMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.accentPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("diag_buffer_readout"),
                     )
                 }
+                if (liveStats.bufferFrames > 0 && liveStats.bufferFrames != clampedBufferFrames) {
+                    Text(
+                        text = stringResource(R.string.diag_buffer_hw_fmt, liveStats.bufferFrames),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textMuted,
+                        modifier = Modifier.testTag("diag_buffer_hw_readout"),
+                    )
+                }
+                Slider(
+                    value = clampedBufferFrames.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = com.example.audio.AudioTrackEngine.snapBufferFrames(raw.roundToInt())
+                        if (snapped != settings.bufferFrames) {
+                            onBufferFramesChange(snapped)
+                        }
+                    },
+                    valueRange = com.example.audio.AudioTrackEngine.MIN_USER_BUFFER_FRAMES.toFloat()..
+                        com.example.audio.AudioTrackEngine.MAX_USER_BUFFER_FRAMES.toFloat(),
+                    steps = 13,
+                    colors = SliderDefaults.colors(
+                        thumbColor = tokens.accentPrimary,
+                        activeTrackColor = tokens.accentPrimary,
+                        inactiveTrackColor = tokens.surfaceHighest,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diag_buffer_slider"),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    listOf(128, 256, 512, 768, 1024).forEach { frames ->
+                        FilterChip(
+                            selected = clampedBufferFrames == frames,
+                            onClick = { onBufferFramesChange(frames) },
+                            label = {
+                                Text(
+                                    stringResource(R.string.diag_buffer_chip_fmt, frames),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = tokens.accentPrimary.copy(alpha = 0.25f),
+                                selectedLabelColor = tokens.accentPrimary,
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("diag_buffer_$frames"),
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.diag_buffer_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textMuted,
+                )
             }
 
             // Courbe de vélocité

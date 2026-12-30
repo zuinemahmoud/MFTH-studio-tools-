@@ -82,7 +82,9 @@ class BusFxChainProcessor(
         var cachedP2 = -1f
 
         fun ensureDelayBuffers(len: Int) {
-            if (delayL == null || delayL!!.size != len) {
+            val curL = delayL
+            val curR = delayR
+            if (curL == null || curR == null || curL.size != len || curR.size != len) {
                 delayL = FloatArray(len)
                 delayR = FloatArray(len)
                 delayWrite = 0
@@ -90,7 +92,7 @@ class BusFxChainProcessor(
         }
 
         fun ensureCombBuffers(a: Int, b: Int, c: Int, d: Int) {
-            if (combA == null) {
+            if (combA == null || combB == null || combC == null || combD == null) {
                 combA = FloatArray(a)
                 combB = FloatArray(b)
                 combC = FloatArray(c)
@@ -319,8 +321,9 @@ class BusFxChainProcessor(
 
             when (slot.type) {
                 FxType.REVERB -> {
-                    if (st.combA == null) st.ensureCombBuffers(combSizeA, combSizeB, combSizeC, combSizeD)
-                    val cA = st.combA!!; val cB = st.combB!!; val cC = st.combC!!; val cD = st.combD!!
+                    st.ensureCombBuffers(combSizeA, combSizeB, combSizeC, combSizeD)
+                    val cA = st.combA; val cB = st.combB; val cC = st.combC; val cD = st.combD
+                    if (cA == null || cB == null || cC == null || cD == null) continue
                     val fb = (0.45f + p1 * 0.42f).coerceIn(0.2f, 0.87f)
                     val damp = (0.12f + p2 * 0.62f).coerceIn(0.05f, 0.8f)
                     val oneMinusDamp = 1f - damp
@@ -355,9 +358,10 @@ class BusFxChainProcessor(
                 }
 
                 FxType.DELAY -> {
-                    if (st.delayL == null) st.ensureDelayBuffers(delayCapacity)
-                    val dL = st.delayL!!; val dR = st.delayR!!
-                    val len = dL.size
+                    st.ensureDelayBuffers(delayCapacity)
+                    val dL = st.delayL; val dR = st.delayR
+                    if (dL == null || dR == null || dL.size < 258 || dR.size < 258) continue
+                    val len = minOf(dL.size, dR.size)
                     val mult = when {
                         p1 < 0.33f -> 0.5f
                         p1 < 0.66f -> 0.75f
@@ -376,9 +380,10 @@ class BusFxChainProcessor(
                 }
 
                 FxType.CHORUS -> {
-                    if (st.delayL == null) st.ensureDelayBuffers(delayCapacity)
-                    val bufL = st.delayL!!; val bufR = st.delayR!!
-                    val len = bufL.size
+                    st.ensureDelayBuffers(delayCapacity)
+                    val bufL = st.delayL; val bufR = st.delayR
+                    if (bufL == null || bufR == null || bufL.size < 24 || bufR.size < 24) continue
+                    val len = minOf(bufL.size, bufR.size)
                     val rateHz = 0.25f + p1 * 3.8f
                     st.lfoPhase += rateHz * invSr
                     if (st.lfoPhase >= 1f) st.lfoPhase -= 1f
@@ -397,9 +402,10 @@ class BusFxChainProcessor(
                 }
 
                 FxType.FLANGER -> {
-                    if (st.delayL == null) st.ensureDelayBuffers(delayCapacity)
-                    val bufL = st.delayL!!; val bufR = st.delayR!!
-                    val len = bufL.size
+                    st.ensureDelayBuffers(delayCapacity)
+                    val bufL = st.delayL; val bufR = st.delayR
+                    if (bufL == null || bufR == null || bufL.size < 16 || bufR.size < 16) continue
+                    val len = minOf(bufL.size, bufR.size)
                     val rateHz = 0.12f + p1 * 2.2f
                     st.lfoPhase += rateHz * invSr
                     if (st.lfoPhase >= 1f) st.lfoPhase -= 1f
@@ -570,9 +576,10 @@ class BusFxChainProcessor(
                 }
 
                 FxType.STUTTER -> {
-                    if (st.delayL == null) st.ensureDelayBuffers(delayCapacity)
-                    val bufL = st.delayL!!; val bufR = st.delayR!!
-                    val len = bufL.size
+                    st.ensureDelayBuffers(delayCapacity)
+                    val bufL = st.delayL; val bufR = st.delayR
+                    if (bufL == null || bufR == null || bufL.size < 258 || bufR.size < 258) continue
+                    val len = minOf(bufL.size, bufR.size)
                     val div = when {
                         p1 < 0.33f -> 0.5f
                         p1 < 0.66f -> 0.25f
@@ -617,9 +624,10 @@ class BusFxChainProcessor(
                 }
 
                 FxType.TAPE_STOP -> {
-                    if (st.delayL == null) st.ensureDelayBuffers(delayCapacity)
-                    val bufL = st.delayL!!; val bufR = st.delayR!!
-                    val len = bufL.size
+                    st.ensureDelayBuffers(delayCapacity)
+                    val bufL = st.delayL; val bufR = st.delayR
+                    if (bufL == null || bufR == null || bufL.size < 16 || bufR.size < 16) continue
+                    val len = minOf(bufL.size, bufR.size)
                     if (!st.wasTapeActive) {
                         st.wasTapeActive = true
                         st.tapeSpeed = 1.0

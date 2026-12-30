@@ -66,9 +66,16 @@ class PulseForgeApp : Application() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
-            // Libère uniquement la génération en cours si pression mémoire critique
-            runCatching { localLlmEngine.cancelGeneration() }
+        when {
+            level >= TRIM_MEMORY_MODERATE || level == TRIM_MEMORY_BACKGROUND -> {
+                // En arrière-plan sous pression mémoire : libère les buffers du runtime IA local
+                runCatching { localLlmEngine.cancelGeneration() }
+                runCatching { localLlmEngine.releaseAll() }
+            }
+            level >= TRIM_MEMORY_RUNNING_LOW -> {
+                // Pression mémoire active (ex: téléphone 2–4 Go RAM) : interrompt toute génération IA en cours
+                runCatching { localLlmEngine.cancelGeneration() }
+            }
         }
     }
 

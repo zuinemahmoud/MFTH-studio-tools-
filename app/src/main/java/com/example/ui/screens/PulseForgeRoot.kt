@@ -421,7 +421,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                         isAiBusy = ui.isAiBusy,
                                         isClipping = audioHealth.isClipping,
                                         underrunCount = audioHealth.underrunCount,
-                                        cpuLoadPercent = if (audioHealth.highCpu) 75 else 25,
+                                        cpuLoadPercent = audioHealth.cpuLoadBucket,
                                         hasMutedBuses = hasMutedBuses,
                                         hasActivePerfFx = ui.activePerformanceFxId != null,
                                         hasPendingAiPlan = ui.pendingAiPlan != null && ui.pendingAiPlan?.errorMessage == null,
@@ -434,7 +434,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                 val audioStatusLabel = when {
                                     audioHealth.isClipping -> "Saturation détectée"
                                     audioHealth.underrunCount > 0 -> "${audioHealth.underrunCount} xruns"
-                                    audioHealth.highCpu -> "Charge DSP élevée"
+                                    audioHealth.highCpu -> "Charge DSP (${audioHealth.cpuLoadBucket}%)"
                                     else -> "Audio stable"
                                 }
                                 StudioSpeedDialOverlay(

@@ -40,4 +40,7 @@ data class AudioEngineStats(
     val fxBufferKb: Int = 0,
     val audioFormatId: String = "auto",
     val isEcoMode: Boolean = false,
+    val cpuPeakPercent: Float = 0f,
+    val bufferCapacityFrames: Int = 0,
+    val bufferLoadPercent: Float = 0f,
 )
