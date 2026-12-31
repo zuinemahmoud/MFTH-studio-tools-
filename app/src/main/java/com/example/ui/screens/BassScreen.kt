@@ -20,10 +20,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -91,12 +96,23 @@ fun BassScreen(
     onToggleAiLock: (TrackAiLock) -> Unit = {},
     onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
     onOpenAiQuickSheet: () -> Unit = {},
+    onSetPatternLength: (Int) -> Unit = {},
+    onSyncToSynth: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
     var inputMode by remember { mutableStateOf(BassInputMode.STEPS) }
     var selectedStepIdx by remember { mutableIntStateOf(0) }
-    val selectedStep = pattern.stepAt(selectedStepIdx)
+    var pageIndex by remember { mutableIntStateOf(0) }
+    val safeLength = pattern.safeLength
+    val pageSize = 16
+    val totalPages = ((safeLength - 1) / pageSize) + 1
+    val safePage = pageIndex.coerceIn(0, totalPages - 1)
+    val startStep = safePage * pageSize
+    val endStep = (startStep + pageSize).coerceAtMost(safeLength)
+    val stepCount = (endStep - startStep).coerceAtLeast(1)
+    val safeSelectedStepIdx = selectedStepIdx.coerceIn(0, (safeLength - 1).coerceAtLeast(0))
+    val selectedStep = pattern.stepAt(safeSelectedStepIdx)
     val accent = tokens.accentWarning
 
     Column(
@@ -163,6 +179,15 @@ fun BassScreen(
                 ),
                 modifier = Modifier.testTag("bass_follow_chords_button"),
             ) { Text("Suivre les accords", style = MaterialTheme.typography.labelMedium) }
+
+            Button(
+                onClick = onSyncToSynth,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = tokens.accentSuccess.copy(alpha = 0.20f),
+                    contentColor = tokens.accentSuccess,
+                ),
+                modifier = Modifier.testTag("bass_sync_to_synth_button"),
+            ) { Text("Sync → Synthé", style = MaterialTheme.typography.labelMedium) }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Gamme", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
@@ -361,13 +386,60 @@ fun BassScreen(
             }
         }
 
+        // Longueur 16 / 32 / 64 pas & pagination 16 pas
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            listOf(16, 32, 64).forEach { lenPreset ->
+                FilterChip(
+                    selected = safeLength == lenPreset,
+                    onClick = { onSetPatternLength(lenPreset) },
+                    label = { Text("${lenPreset}p", style = MaterialTheme.typography.labelSmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = accent.copy(alpha = 0.25f),
+                        selectedLabelColor = accent,
+                    ),
+                    modifier = Modifier.testTag("bass_len_${lenPreset}_chip"),
+                )
+            }
+            if (totalPages > 1) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { pageIndex = (safePage - 1).coerceAtLeast(0) },
+                        enabled = safePage > 0,
+                        modifier = Modifier.testTag("bass_page_prev"),
+                    ) {
+                        Icon(Icons.Filled.ChevronLeft, contentDescription = "Page précédente")
+                    }
+                    Text(
+                        text = "Page ${safePage + 1}/$totalPages",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textPrimary,
+                    )
+                    IconButton(
+                        onClick = { pageIndex = (safePage + 1).coerceAtMost(totalPages - 1) },
+                        enabled = safePage < totalPages - 1,
+                        modifier = Modifier.testTag("bass_page_next"),
+                    ) {
+                        Icon(Icons.Filled.ChevronRight, contentDescription = "Page suivante")
+                    }
+                }
+            }
+        }
+
         when (inputMode) {
             BassInputMode.STEPS -> {
-                // Grille 16 pas dessinée sur un seul Canvas + éditeur du pas sélectionné
+                // Grille 16 pas par page dessinée sur un seul Canvas + éditeur du pas sélectionné
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     BassStepsCanvas(
                         pattern = pattern,
-                        selectedStepIdx = selectedStepIdx,
+                        startStep = startStep,
+                        stepCount = stepCount,
+                        selectedStepIdx = safeSelectedStepIdx,
                         currentStep = currentStep,
                         isPlaying = isPlaying,
                         exactStepProvider = exactStepProvider,
@@ -444,6 +516,8 @@ fun BassScreen(
                 BassPianoRollCanvas(
                     notes = notes,
                     pattern = pattern,
+                    startStep = startStep,
+                    stepCount = stepCount,
                     currentStep = currentStep,
                     isPlaying = isPlaying,
                     exactStepProvider = exactStepProvider,
@@ -517,6 +591,8 @@ fun BassScreen(
 @Composable
 private fun BassStepsCanvas(
     pattern: BassPattern,
+    startStep: Int,
+    stepCount: Int,
     selectedStepIdx: Int,
     currentStep: Int,
     isPlaying: Boolean,
@@ -529,6 +605,8 @@ private fun BassStepsCanvas(
     val textMeasurer = rememberTextMeasurer()
     val frameTick = remember { mutableLongStateOf(0L) }
     val currentOnTap by rememberUpdatedState(onTapStep)
+    val currentStartStep by rememberUpdatedState(startStep)
+    val currentStepCount by rememberUpdatedState(stepCount)
 
     LaunchedEffect(isPlaying, exactStepProvider) {
         if (!isPlaying || exactStepProvider == null) return@LaunchedEffect
@@ -548,11 +626,15 @@ private fun BassStepsCanvas(
             .padding(4.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    val cols = 8
-                    val rows = 2
+                    val count = currentStepCount.coerceIn(1, 16)
+                    val cols = if (count >= 8) 8 else count
+                    val rows = if (count > 8) 2 else 1
                     val col = ((offset.x / size.width.coerceAtLeast(1)) * cols).toInt().coerceIn(0, cols - 1)
                     val row = ((offset.y / size.height.coerceAtLeast(1)) * rows).toInt().coerceIn(0, rows - 1)
-                    currentOnTap(row * cols + col)
+                    val rel = row * cols + col
+                    if (rel < count) {
+                        currentOnTap(currentStartStep + rel)
+                    }
                 }
             }
             .testTag("bass_steps_canvas"),
@@ -567,17 +649,19 @@ private fun BassStepsCanvas(
             -1
         }
 
-        val cols = 8
-        val rows = 2
+        val count = stepCount.coerceIn(1, 16)
+        val cols = if (count >= 8) 8 else count
+        val rows = if (count > 8) 2 else 1
         val gapX = 4.dp.toPx()
         val gapY = 5.dp.toPx()
         val cellW = (size.width - gapX * (cols - 1)) / cols
         val cellH = (size.height - gapY * (rows - 1)) / rows
         val radius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
 
-        for (s in 0 until 16) {
-            val row = s / cols
-            val col = s % cols
+        for (i in 0 until count) {
+            val s = startStep + i
+            val row = i / cols
+            val col = i % cols
             val x = col * (cellW + gapX)
             val y = row * (cellH + gapY)
             val st = pattern.stepAt(s)
@@ -632,6 +716,8 @@ private fun BassStepsCanvas(
 private fun BassPianoRollCanvas(
     notes: List<Pair<Int, Float>>,
     pattern: BassPattern,
+    startStep: Int,
+    stepCount: Int,
     currentStep: Int,
     isPlaying: Boolean,
     exactStepProvider: (() -> Double)?,
@@ -644,6 +730,8 @@ private fun BassPianoRollCanvas(
     val frameTick = remember { mutableLongStateOf(0L) }
     val currentOnTap by rememberUpdatedState(onTapCell)
     val currentNotes by rememberUpdatedState(notes)
+    val currentStartStep by rememberUpdatedState(startStep)
+    val currentStepCount by rememberUpdatedState(stepCount)
 
     LaunchedEffect(isPlaying, exactStepProvider) {
         if (!isPlaying || exactStepProvider == null) return@LaunchedEffect
@@ -671,18 +759,18 @@ private fun BassPianoRollCanvas(
                     if (offset.x < labelW) return@detectTapGestures
                     val gridW = (size.width - labelW).coerceAtLeast(1f)
                     val rows = currentNotes.size.coerceAtLeast(1)
-                    val cols = 16
+                    val cols = currentStepCount.coerceIn(1, 16)
                     val row = ((offset.y / size.height.coerceAtLeast(1)) * rows).toInt().coerceIn(0, rows - 1)
                     val col = (((offset.x - labelW) / gridW) * cols).toInt().coerceIn(0, cols - 1)
                     val (midi, cents) = currentNotes[row]
-                    currentOnTap(midi, cents, col)
+                    currentOnTap(midi, cents, currentStartStep + col)
                 }
             }
             .testTag("bass_piano_roll_canvas"),
     ) {
         val _tick = frameTick.longValue
         val rows = notes.size.coerceAtLeast(1)
-        val cols = 16
+        val cols = stepCount.coerceIn(1, 16)
         val labelW = 36.dp.toPx()
         val gap = 2.dp.toPx()
         val gridW = (size.width - labelW).coerceAtLeast(1f)
@@ -698,7 +786,7 @@ private fun BassPianoRollCanvas(
         } else {
             -1.0
         }
-        val activeCol = exactStep.toInt()
+        val activeAbsStep = exactStep.toInt()
 
         for (r in 0 until rows) {
             val y = r * (cellH + gap)
@@ -708,11 +796,12 @@ private fun BassPianoRollCanvas(
                 textLayoutResult = layout,
                 topLeft = Offset(2.dp.toPx(), y + (cellH - layout.size.height) * 0.5f),
             )
-            for (s in 0 until cols) {
-                val x = labelW + s * (cellW + gap)
+            for (c in 0 until cols) {
+                val s = startStep + c
+                val x = labelW + c * (cellW + gap)
                 val st = pattern.stepAt(s)
                 val hit = st.active && st.midiNote == midi
-                val isCur = activeCol == s
+                val isCur = activeAbsStep == s
                 val bg = when {
                     hit -> accent
                     isCur -> tokens.surfaceHighest
@@ -735,8 +824,9 @@ private fun BassPianoRollCanvas(
             }
         }
 
-        if (isPlaying && exactStep >= 0.0 && exactStep < cols) {
-            val playheadX = labelW + exactStep.toFloat() * (cellW + gap)
+        val localExact = exactStep - startStep
+        if (isPlaying && localExact >= 0.0 && localExact < cols) {
+            val playheadX = labelW + localExact.toFloat() * (cellW + gap)
             drawLine(
                 color = tokens.textPrimary.copy(alpha = 0.85f),
                 start = Offset(playheadX, 0f),

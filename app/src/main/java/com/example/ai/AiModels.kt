@@ -396,6 +396,13 @@ sealed interface AiAction {
         override val label: String
             get() = "Macro Live → ${macro.label}"
     }
+
+    data class SetPatternLength(
+        val lengthSteps: Int,
+    ) : AiAction {
+        override val label: String
+            get() = "Longueur → ${lengthSteps} pas"
+    }
 }
 
 data class AiPlanResult(

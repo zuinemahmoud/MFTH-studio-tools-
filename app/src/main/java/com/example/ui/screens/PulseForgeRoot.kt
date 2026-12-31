@@ -18,8 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -52,6 +51,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -83,6 +85,7 @@ import com.example.ai.InstantLiveMacro
 import com.example.ai.SmartActionType
 import com.example.ai.SmartFloatingAdvisor
 import com.example.ui.StudioDestination
+import com.example.ui.StudioHub
 import com.example.ui.StudioViewModel
 import com.example.ui.components.AboutStudioDialog
 import com.example.ui.components.AiQuickSheet
@@ -102,6 +105,22 @@ private data class NavItem(
     val testTag: String,
 )
 
+private data class HubNavItem(
+    val hub: StudioHub,
+    val labelRes: Int,
+    val activeIcon: ImageVector,
+    val inactiveIcon: ImageVector,
+    val testTag: String,
+)
+
+private val studioHubItems = listOf(
+    HubNavItem(StudioHub.PLAY, R.string.hub_play, Icons.Filled.GridView, Icons.Outlined.GridView, "hub_play"),
+    HubNavItem(StudioHub.SEQUENCE, R.string.hub_sequence, Icons.Filled.ViewTimeline, Icons.Outlined.ViewTimeline, "hub_seq"),
+    HubNavItem(StudioHub.SYNTHS, R.string.hub_synths, Icons.Filled.Piano, Icons.Outlined.Piano, "hub_synths"),
+    HubNavItem(StudioHub.MIX, R.string.hub_mix, Icons.Filled.Tune, Icons.Outlined.Tune, "hub_mix"),
+    HubNavItem(StudioHub.STUDIO, R.string.hub_studio, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "hub_studio"),
+)
+
 private val studioNavItems = listOf(
     NavItem(StudioDestination.PADS, R.string.nav_pads, Icons.Filled.GridView, Icons.Outlined.GridView, "nav_pads"),
     NavItem(StudioDestination.CREATE, R.string.nav_create, Icons.Filled.AutoFixHigh, Icons.Outlined.AutoFixHigh, "nav_create"),
@@ -116,6 +135,8 @@ private val studioNavItems = listOf(
     NavItem(StudioDestination.EXPORT_MIDI, R.string.nav_export, Icons.Filled.FileDownload, Icons.Outlined.FileDownload, "nav_export"),
     NavItem(StudioDestination.DIAGNOSTIC, R.string.nav_diagnostic, Icons.Filled.Speed, Icons.Outlined.Speed, "nav_diagnostic"),
 )
+
+private val studioNavByDest = studioNavItems.associateBy { it.dest }
 
 @Composable
 fun PulseForgeRoot(viewModel: StudioViewModel) {
@@ -179,55 +200,39 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!useRail) {
-                    // Barre de navigation horizontale fluide pour les 7 écrans Phase 1+2
-                    Surface(
-                        color = tokens.surface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, tokens.border)
-                            .windowInsetsPadding(WindowInsets.navigationBars),
+                    val activeHub = StudioHub.hubFor(ui.destination)
+                    NavigationBar(
+                        containerColor = tokens.surface,
+                        windowInsets = WindowInsets.navigationBars,
+                        modifier = Modifier.border(1.dp, tokens.border),
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                        ) {
-                            studioNavItems.forEach { item ->
-                                val selected = ui.destination == item.dest
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            if (selected) tokens.accentPrimary.copy(alpha = 0.18f) else tokens.surface,
-                                        )
-                                        .border(
-                                            width = if (selected) 1.dp else 0.dp,
-                                            color = if (selected) tokens.accentPrimary.copy(alpha = 0.55f) else tokens.surface,
-                                            shape = RoundedCornerShape(10.dp),
-                                        )
-                                        .clickable { viewModel.navigate(item.dest) }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        .testTag(item.testTag),
-                                ) {
+                        studioHubItems.forEach { hubItem ->
+                            val selected = activeHub == hubItem.hub
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { viewModel.selectHub(hubItem.hub) },
+                                icon = {
                                     Icon(
-                                        imageVector = if (selected) item.activeIcon else item.inactiveIcon,
-                                        contentDescription = stringResource(item.labelRes),
-                                        tint = if (selected) tokens.accentPrimary else tokens.textMuted,
+                                        imageVector = if (selected) hubItem.activeIcon else hubItem.inactiveIcon,
+                                        contentDescription = stringResource(hubItem.labelRes),
                                     )
+                                },
+                                label = {
                                     Text(
-                                        text = stringResource(item.labelRes),
+                                        text = stringResource(hubItem.labelRes),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (selected) tokens.accentPrimary else tokens.textMuted,
                                         maxLines = 1,
                                     )
-                                }
-                            }
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = tokens.accentPrimary,
+                                    selectedTextColor = tokens.accentPrimary,
+                                    indicatorColor = tokens.accentPrimary.copy(alpha = 0.18f),
+                                    unselectedIconColor = tokens.textMuted,
+                                    unselectedTextColor = tokens.textMuted,
+                                ),
+                                modifier = Modifier.testTag(hubItem.testTag),
+                            )
                         }
                     }
                 }
@@ -239,24 +244,25 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                     .padding(innerPadding),
             ) {
                 if (useRail) {
+                    val activeHub = StudioHub.hubFor(ui.destination)
                     NavigationRail(
                         containerColor = tokens.surface,
                         modifier = Modifier
                             .fillMaxHeight()
                             .border(1.dp, tokens.border),
                     ) {
-                        studioNavItems.forEach { item ->
-                            val selected = ui.destination == item.dest
+                        studioHubItems.forEach { hubItem ->
+                            val selected = activeHub == hubItem.hub
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = { viewModel.navigate(item.dest) },
+                                onClick = { viewModel.selectHub(hubItem.hub) },
                                 icon = {
                                     Icon(
-                                        imageVector = if (selected) item.activeIcon else item.inactiveIcon,
-                                        contentDescription = stringResource(item.labelRes),
+                                        imageVector = if (selected) hubItem.activeIcon else hubItem.inactiveIcon,
+                                        contentDescription = stringResource(hubItem.labelRes),
                                     )
                                 },
-                                label = { Text(stringResource(item.labelRes), style = MaterialTheme.typography.labelSmall) },
+                                label = { Text(stringResource(hubItem.labelRes), style = MaterialTheme.typography.labelSmall) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = tokens.accentPrimary,
                                     selectedTextColor = tokens.accentPrimary,
@@ -264,7 +270,7 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                     unselectedIconColor = tokens.textMuted,
                                     unselectedTextColor = tokens.textMuted,
                                 ),
-                                modifier = Modifier.testTag(item.testTag),
+                                modifier = Modifier.testTag(hubItem.testTag),
                             )
                         }
                     }
@@ -310,6 +316,11 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                         onStabilizeAudio = viewModel::stabilizeAudioHealth,
                         onOpenWiki = { viewModel.setShowWikiSheet(true) },
                         onOpenAbout = { viewModel.setShowAboutDialog(true) },
+                    )
+
+                    StudioSubTabRow(
+                        activeDestination = ui.destination,
+                        onSelectDestination = viewModel::navigate,
                     )
 
                     AnimatedVisibility(visible = !ui.isLoading && !ui.settings.onboardingDismissed) {
@@ -474,6 +485,8 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
                                             SmartActionType.RANDOM_STYLE -> viewModel.applyRandomStyle()
                                             SmartActionType.EXPORT_STUDIO -> viewModel.navigate(StudioDestination.EXPORT_MIDI)
                                             SmartActionType.OPEN_DIAGNOSTIC -> viewModel.navigate(StudioDestination.DIAGNOSTIC)
+                                            SmartActionType.AUTO_KIT_LIBRARY -> viewModel.autoPopulatePadsFromLibrary()
+                                            SmartActionType.SYNC_ALL_32 -> viewModel.syncAllModuleLengths(32)
                                             SmartActionType.QUICK_AI_ACTION -> {
                                                 val qa = rec.quickActionId?.let { AiQuickActionsCatalog.findById(it) }
                                                 if (qa != null) {
@@ -828,6 +841,7 @@ private fun StudioDestinationContent(
             onToggleAiLock = viewModel::toggleTrackAiLock,
             onTriggerQuickAiAction = viewModel::triggerQuickAiAction,
             onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
+            onAutoPopulateFromLibrary = { viewModel.autoPopulatePadsFromLibrary() },
             modifier = Modifier.fillMaxSize(),
         )
         StudioDestination.CREATE -> CreateScreen(
@@ -873,6 +887,7 @@ private fun StudioDestinationContent(
                 onGenerateAiVariation = viewModel::generateSequencerAiVariation,
                 onGenerateInstantVariation = viewModel::generateSequencerInstantVariation,
                 onCancelAiGeneration = viewModel::cancelAiGeneration,
+                onSyncAllModulesLength = viewModel::syncAllModuleLengths,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -895,6 +910,8 @@ private fun StudioDestinationContent(
             onToggleAiLock = viewModel::toggleTrackAiLock,
             onTriggerQuickAiAction = viewModel::triggerQuickAiAction,
             onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
+            onSetPatternLength = viewModel::setBassPatternLength,
+            onSyncToSynth = { viewModel.syncHarmony(fromBass = true) },
             modifier = Modifier.fillMaxSize(),
         )
         StudioDestination.SYNTH -> SynthScreen(
@@ -919,6 +936,8 @@ private fun StudioDestinationContent(
             onTriggerQuickAiAction = viewModel::triggerQuickAiAction,
             onOpenAiQuickSheet = { viewModel.setShowAiQuickSheet(true) },
             onApplyChordProgression = viewModel::applySynthChordProgression,
+            onSetPatternLength = viewModel::setSynthPatternLength,
+            onSyncToBass = { viewModel.syncHarmony(fromBass = false) },
             modifier = Modifier.fillMaxSize(),
         )
         StudioDestination.MIXER_FX -> MixerFxScreen(
@@ -997,6 +1016,8 @@ private fun StudioDestinationContent(
                 onRequestWaveform = viewModel::loadWaveformPreview,
                 onUpdateMetadata = viewModel::updateLibrarySampleMetadata,
                 onPreviewTrimmed = viewModel::previewTrimmedSample,
+                selectedPadIndex = ui.selectedPadIndex,
+                onAutoPopulatePads = { viewModel.autoPopulatePadsFromLibrary() },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1120,6 +1141,11 @@ private fun StudioDestinationContent(
             onMoveSongEntry = viewModel::moveSongEntry,
             onDuplicateSongEntry = viewModel::duplicateSongEntry,
             onApplyArrangementPreset = viewModel::applyArrangementPreset,
+            onToggleSongMode = viewModel::toggleSongMode,
+            onToggleSongEntryStemMute = viewModel::toggleSongEntryStemMute,
+            onJumpToSongEntry = viewModel::jumpToSongEntry,
+            onSetPatternLength = viewModel::setPatternLengthForId,
+            onSyncAllModulesLength = viewModel::syncAllModuleLengths,
             modifier = Modifier.fillMaxSize(),
         )
         StudioDestination.EXPORT_MIDI -> {
@@ -1177,4 +1203,70 @@ private fun StudioDestinationContent(
         )
     }
 }
+
+@Composable
+private fun StudioSubTabRow(
+    activeDestination: StudioDestination,
+    onSelectDestination: (StudioDestination) -> Unit,
+) {
+    val tokens = PulseForgeTheme.tokens
+    val activeHub = StudioHub.hubFor(activeDestination)
+    val subItems = remember(activeHub) {
+        activeHub.destinations.mapNotNull { studioNavByDest[it] }
+    }
+    if (subItems.isEmpty()) return
+
+    Surface(
+        color = tokens.surfaceElevated,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, tokens.border),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            subItems.forEach { item ->
+                val selected = activeDestination == item.dest
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (selected) tokens.accentPrimary.copy(alpha = 0.2f) else tokens.surface,
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (selected) tokens.accentPrimary else tokens.border,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onSelectDestination(item.dest) }
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                        .testTag(item.testTag),
+                ) {
+                    Icon(
+                        imageVector = if (selected) item.activeIcon else item.inactiveIcon,
+                        contentDescription = null,
+                        tint = if (selected) tokens.accentPrimary else tokens.textMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    androidx.compose.foundation.layout.Spacer(modifier = Modifier.size(6.dp))
+                    Text(
+                        text = stringResource(item.labelRes),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) tokens.accentPrimary else tokens.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
 

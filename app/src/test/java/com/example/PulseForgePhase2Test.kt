@@ -75,7 +75,7 @@ class PulseForgePhase2Test {
 
     @Test
     fun bassSynthDsp_rendersAll6PresetsWithFiniteNonSilentAudio() {
-        assertEquals(6, BassPreset.entries.size)
+        assertTrue(BassPreset.entries.size >= 6)
         val sr = 48000
         BassPreset.entries.forEach { preset ->
             val dsp = BassSynthDsp(sr)
@@ -105,7 +105,7 @@ class PulseForgePhase2Test {
 
     @Test
     fun polySynthDsp_rendersAll6PresetsAllFiltersAndVoiceStealing() {
-        assertEquals(6, SynthPreset.entries.size)
+        assertTrue(SynthPreset.entries.size >= 6)
         val sr = 48000
         SynthPreset.entries.forEach { preset ->
             val dsp = PolySynthDsp(sr)

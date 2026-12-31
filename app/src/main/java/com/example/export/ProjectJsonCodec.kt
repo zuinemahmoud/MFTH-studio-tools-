@@ -107,6 +107,9 @@ object ProjectJsonCodec {
                     put("patternId", s.patternId)
                     put("orderIndex", s.orderIndex)
                     put("repeats", s.repeats)
+                    put("md", s.muteDrums)
+                    put("mb", s.muteBass)
+                    put("ms", s.muteSynth)
                 },
             )
         }
@@ -205,12 +208,17 @@ object ProjectJsonCodec {
         root.optJSONArray("songChain")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val so = arr.optJSONObject(i) ?: continue
+                val orderIdx = so.optInt("orderIndex", i)
+                val bundleMute = studioBundle.songSectionMutes.firstOrNull { it.orderIndex == orderIdx || it.orderIndex == i }
                 songChain.add(
                     SongEntry(
                         id = UUID.randomUUID().toString(),
                         patternId = so.optString("patternId", ""),
-                        orderIndex = so.optInt("orderIndex", i),
+                        orderIndex = orderIdx,
                         repeats = so.optInt("repeats", 1).coerceIn(1, 64),
+                        muteDrums = if (so.has("md")) so.optBoolean("md", false) else (bundleMute?.muteDrums == true),
+                        muteBass = if (so.has("mb")) so.optBoolean("mb", false) else (bundleMute?.muteBass == true),
+                        muteSynth = if (so.has("ms")) so.optBoolean("ms", false) else (bundleMute?.muteSynth == true),
                     ),
                 )
             }

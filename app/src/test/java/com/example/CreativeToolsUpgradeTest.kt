@@ -35,14 +35,14 @@ class CreativeToolsUpgradeTest {
     @Test
     fun sidechainPresets_coverOffToExtremeAndStayBounded() {
         val ids = sidechainQuickPresets.map { it.id }
-        assertEquals(listOf("off", "soft", "club", "extreme"), ids)
-        val off = sidechainQuickPresets.first()
+        assertTrue("Must contain standard presets", ids.containsAll(listOf("off", "soft", "club", "extreme")))
+        val off = sidechainQuickPresets.first { it.id == "off" }
         assertTrue(off.bypass)
         assertEquals(1f, sidechainGainAtPhase(0.05f, off.depth, off.release, off.mix, off.bypass), 0.0001f)
 
-        val soft = sidechainQuickPresets[1]
-        val club = sidechainQuickPresets[2]
-        val extreme = sidechainQuickPresets[3]
+        val soft = sidechainQuickPresets.first { it.id == "soft" }
+        val club = sidechainQuickPresets.first { it.id == "club" }
+        val extreme = sidechainQuickPresets.first { it.id == "extreme" }
 
         val softDip = sidechainGainAtPhase(0.05f, soft.depth, soft.release, soft.mix, false)
         val clubDip = sidechainGainAtPhase(0.05f, club.depth, club.release, club.mix, false)

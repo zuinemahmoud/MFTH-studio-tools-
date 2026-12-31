@@ -129,6 +129,7 @@ fun SequencerScreen(
     onGenerateAiVariation: (SeqAiMode, SeqAiScope, SeqAiIntensity) -> Unit = { _, _, _ -> },
     onGenerateInstantVariation: (SeqAiMode, SeqAiScope, SeqAiIntensity) -> Unit = { _, _, _ -> },
     onCancelAiGeneration: () -> Unit = {},
+    onSyncAllModulesLength: (Int) -> Unit = {},
 ) {
     val tokens = PulseForgeTheme.tokens
     var pageIndex by remember { mutableIntStateOf(0) }
@@ -200,6 +201,22 @@ fun SequencerScreen(
                     accent = tokens.accentPrimary,
                     onClick = { showPatLenDialog = true },
                     testTag = "seq_length_chip",
+                )
+                listOf(16, 32, 64).forEach { lenPreset ->
+                    SeqChip(
+                        label = "${lenPreset}p",
+                        active = pattern.safeLength == lenPreset,
+                        accent = tokens.accentSuccess,
+                        onClick = { onSetPatternLength(lenPreset) },
+                        testTag = "seq_len_${lenPreset}_chip",
+                    )
+                }
+                SeqChip(
+                    label = "Sync Tout (${pattern.safeLength}p)",
+                    active = false,
+                    accent = tokens.accentPrimary,
+                    onClick = { onSyncAllModulesLength(pattern.safeLength) },
+                    testTag = "seq_sync_all_length_chip",
                 )
                 SeqChip(
                     label = stringResource(if (detailMode) R.string.seq_edit_step_mode else R.string.seq_paint_mode),

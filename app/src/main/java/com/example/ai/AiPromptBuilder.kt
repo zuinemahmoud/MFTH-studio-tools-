@@ -105,6 +105,7 @@ object AiPromptBuilder {
             - {"type":"set_param","param_id":"$paramIds","value":0.0..1.0}
             - {"type":"assign_library_sample","sample_id":"id exact","sample_name":"nom","pad_index":0..15}
             - {"type":"set_target_duration","duration_seconds":8..600,"arrangement":"Intro · Groove · Break · Drop"}
+            - {"type":"set_pattern_length","length_steps":16|32|64}
             - {"type":"set_mastering_profile","profile_id":"punchy_club|warm_analog|lofi_tape|radio_loud|clean_wide"}
             - {"type":"trigger_live_macro","macro_id":"drop|break|balance|reset_macros"}
             Pads batterie : 0=Kick, 1=Snare/Clap, 2=HiHat fermé, 3=HiHat ouvert, 4=Perc/Tom.

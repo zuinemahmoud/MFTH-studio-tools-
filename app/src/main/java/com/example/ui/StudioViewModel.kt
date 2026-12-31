@@ -81,12 +81,14 @@ import com.example.library.AndroidAudioDecoder
 import com.example.library.AudioSampleProcessor
 import com.example.library.CreditItem
 import com.example.library.FactorySamplePack
+import com.example.library.LibrarySampleMatcher
 import com.example.library.MicRecorder
 import com.example.library.SampleCategory
 import com.example.library.SampleDownloader
 import com.example.library.SampleItem
 import com.example.library.SampleLibraryEngine
 import com.example.library.SampleLicense
+import com.example.library.SampleSeedEntry
 import com.example.library.SampleSource
 import com.example.fx.AutomationPoint
 import com.example.fx.FxSlot
@@ -103,6 +105,7 @@ import com.example.instruments.SynthParams
 import com.example.instruments.SynthPattern
 import com.example.instruments.SynthPreset
 import com.example.instruments.SynthStep
+import com.example.instruments.resizedWithTile
 import com.example.music.MusicTheory
 import com.example.sequencer.DrumKitType
 import com.example.sequencer.MAX_PATTERNS_PER_PROJECT
@@ -118,6 +121,7 @@ import com.example.sequencer.QuantizeAmount
 import com.example.sequencer.SequencerMath
 import com.example.sequencer.ArrangementPreset
 import com.example.sequencer.SongEntry
+import com.example.sequencer.SongStem
 import com.example.sequencer.SongTimelinePlanner
 import com.example.sequencer.StepData
 import com.example.sequencer.TimeSignature
@@ -140,6 +144,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Collections
 import java.util.UUID
 
 enum class StudioDestination {
@@ -157,6 +162,21 @@ enum class StudioDestination {
     DIAGNOSTIC,
 }
 
+enum class StudioHub(val id: String, val destinations: List<StudioDestination>) {
+    PLAY("play", listOf(StudioDestination.PADS, StudioDestination.LIVE, StudioDestination.CREATE)),
+    SEQUENCE("seq", listOf(StudioDestination.SEQUENCER, StudioDestination.PATTERNS)),
+    SYNTHS("synths", listOf(StudioDestination.BASS, StudioDestination.SYNTH)),
+    MIX("mix", listOf(StudioDestination.MIXER_FX, StudioDestination.LIBRARY)),
+    STUDIO("studio", listOf(StudioDestination.AI, StudioDestination.EXPORT_MIDI, StudioDestination.DIAGNOSTIC));
+
+    val defaultDestination: StudioDestination get() = destinations.first()
+
+    companion object {
+        fun hubFor(destination: StudioDestination): StudioHub =
+            entries.firstOrNull { destination in it.destinations } ?: PLAY
+    }
+}
+
 data class AudioHealthSnapshot(
     val isPlaying: Boolean = false,
     val isClipping: Boolean = false,
@@ -168,6 +188,7 @@ data class AudioHealthSnapshot(
 data class StudioUiState(
     val isLoading: Boolean = true,
     val destination: StudioDestination = StudioDestination.PADS,
+    val lastDestPerHub: Map<StudioHub, StudioDestination> = StudioHub.entries.associateWith { it.defaultDestination },
     val project: ProjectState = ProjectState(id = "init", name = "PulseForge"),
     val projects: List<ProjectSummary> = emptyList(),
     val settings: StudioSettings = StudioSettings(),
@@ -302,6 +323,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var lastAutoStepSeen = -1
     private var songRepeatCounter = 0
     private var savedPerfMasterSlot: Pair<Int, FxSlot>? = null
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val waveformDispatcher = Dispatchers.IO.limitedParallelism(2)
+    private val inFlightWaveforms: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     init {
         observeProjectsAndSettings()
@@ -521,12 +545,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val existing = sampleLibrary.samples.first()
-                if (existing.any { it.tags.contains(FactorySamplePack.PACK_TAG) }) return@launch
+                val existingTags = existing.map { it.tags }
+                val existingNames = existing.map { it.name.lowercase() }.toSet()
                 val targetSr = audioEngine.currentSampleRate
-                val generated = FactorySamplePack.generateAll(targetSr)
-                generated.forEach { sample ->
+                val missing = FactorySamplePack.generateMissingSpecs(existingTags, existingNames, targetSr)
+                if (missing.isEmpty()) return@launch
+                val entries = missing.map { sample ->
                     val spec = sample.spec
-                    sampleLibrary.saveSamplePcm(
+                    SampleSeedEntry(
                         name = spec.name,
                         pcm = sample.pcm,
                         sampleRate = sample.sampleRate,
@@ -537,10 +563,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         sourceUrl = "",
                         bpm = spec.bpm,
                         musicalKey = spec.musicalKey,
-                        tags = "${spec.tags} ${FactorySamplePack.PACK_TAG}",
+                        tags = "${spec.tags} ${FactorySamplePack.packTagFor(spec.id)}",
                     )
                 }
-                _messages.tryEmit("Bibliothèque d'usine prête (${generated.size} sons WAV).")
+                val saved = sampleLibrary.saveSamplesBatch(entries)
+                if (saved.isNotEmpty()) {
+                    val label = if (existing.isEmpty()) "prête (${saved.size} sons WAV)" else "enrichie (+${saved.size} nouveaux sons)"
+                    _messages.tryEmit("Bibliothèque d'usine $label.")
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
@@ -565,6 +595,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         audioEngine.updateMixer(project.mixerChannels)
         audioEngine.updateFxRack(project.fxRack)
         project.activePattern?.let { audioEngine.updatePattern(it) }
+        syncArrangementMutesToEngine(project, _uiState.value.lastSongIndex)
+    }
+
+    private fun syncArrangementMutesToEngine(project: ProjectState, songIndex: Int) {
+        if (!project.songMode || project.songChain.isEmpty()) {
+            audioEngine.setArrangementStemMutes(false, false, false)
+            return
+        }
+        val sorted = project.songChain.sortedBy { it.orderIndex }
+        val entry = sorted.getOrNull(songIndex.coerceIn(0, sorted.lastIndex))
+        if (entry != null) {
+            audioEngine.setArrangementStemMutes(entry.muteDrums, entry.muteBass, entry.muteSynth)
+        } else {
+            audioEngine.setArrangementStemMutes(false, false, false)
+        }
     }
 
     private fun restoreCustomPadSamplesFromLibrary(pads: List<PadParams>) {
@@ -633,7 +678,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun navigate(destination: StudioDestination) {
-        _uiState.update { it.copy(destination = destination) }
+        val hub = StudioHub.hubFor(destination)
+        _uiState.update {
+            it.copy(
+                destination = destination,
+                lastDestPerHub = it.lastDestPerHub + (hub to destination),
+            )
+        }
+    }
+
+    fun selectHub(hub: StudioHub) {
+        val currentState = _uiState.value
+        val currentHub = StudioHub.hubFor(currentState.destination)
+        val target = if (currentHub == hub) {
+            // Un second appui sur le hub actif reste sur l'écran courant ou bascule vers le sous-onglet suivant si voulu ; on garde la destination mémorisée pour stabilité
+            currentState.destination
+        } else {
+            currentState.lastDestPerHub[hub] ?: hub.defaultDestination
+        }
+        navigate(target)
     }
 
     fun setBank(bank: Int) {
@@ -670,6 +733,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         audioEngine.stopAndReset()
         songRepeatCounter = 0
         _uiState.update { it.copy(isRecording = false, lastSongIndex = 0) }
+        syncArrangementMutesToEngine(_uiState.value.project, 0)
     }
 
     fun toggleRecord() {
@@ -735,28 +799,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _messages.tryEmit("Ajoutez d'abord des patterns à la chaîne Morceau.")
             return
         }
-        commitProjectChange("Mode Morceau", recordUndo = false) {
-            it.copy(songMode = !it.songMode)
-        }
         songRepeatCounter = 0
         _uiState.update { it.copy(lastSongIndex = 0) }
+        commitProjectChange("Mode Morceau", recordUndo = false) { proj ->
+            val nextMode = !proj.songMode
+            val sorted = proj.songChain.sortedBy { it.orderIndex }
+            val firstPatId = if (nextMode) {
+                sorted.firstOrNull()?.patternId?.takeIf { id -> proj.patterns.any { it.id == id } } ?: proj.activePatternId
+            } else {
+                proj.activePatternId
+            }
+            proj.copy(songMode = nextMode, activePatternId = firstPatId)
+        }
     }
 
     private fun handleBarCompleted() {
         val state = _uiState.value
         val project = state.project
         if (!project.songMode || project.songChain.isEmpty()) return
-        val curIdx = state.lastSongIndex.coerceIn(0, project.songChain.lastIndex)
-        val entry = project.songChain[curIdx]
+        val sortedChain = project.songChain.sortedBy { it.orderIndex }
+        val curIdx = state.lastSongIndex.coerceIn(0, sortedChain.lastIndex)
+        val entry = sortedChain[curIdx]
         songRepeatCounter++
         if (songRepeatCounter >= entry.repeats.coerceAtLeast(1)) {
             songRepeatCounter = 0
-            val nextIdx = (curIdx + 1) % project.songChain.size
-            val nextPatternId = project.songChain[nextIdx].patternId
+            val nextIdx = (curIdx + 1) % sortedChain.size
+            val nextEntry = sortedChain[nextIdx]
+            val nextPatternId = nextEntry.patternId
             if (project.patterns.any { it.id == nextPatternId }) {
                 val updated = project.copy(activePatternId = nextPatternId)
                 updated.activePattern?.let { audioEngine.updatePattern(it) }
                 _uiState.update { it.copy(project = updated, lastSongIndex = nextIdx) }
+                syncArrangementMutesToEngine(updated, nextIdx)
             }
         }
     }
@@ -936,7 +1010,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setPatternLength(length: Int) {
         val safe = length.coerceIn(MIN_STEPS, MAX_STEPS)
         updateActivePattern("Longueur pattern : $safe pas") { p ->
-            p.copy(lengthSteps = safe)
+            SongTimelinePlanner.resizePatternWithTile(p, safe)
+        }
+    }
+
+    fun setPatternLengthForId(patternId: String, length: Int) {
+        val safe = length.coerceIn(MIN_STEPS, MAX_STEPS)
+        val patName = _uiState.value.project.patterns.firstOrNull { it.id == patternId }?.name ?: "Pattern"
+        commitProjectChange("$patName : $safe pas") { proj ->
+            proj.copy(
+                patterns = proj.patterns.map { p ->
+                    if (p.id == patternId) SongTimelinePlanner.resizePatternWithTile(p, safe) else p
+                },
+            )
         }
     }
 
@@ -1122,14 +1208,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             activePatternId = current.activePatternId,
         )
         if (generated.isEmpty()) return
+        songRepeatCounter = 0
+        _uiState.update { it.copy(lastSongIndex = 0) }
         commitProjectChange("Structure : ${preset.label}") { p ->
             p.copy(songChain = generated, songMode = true)
         }
-        val bars = SongTimelinePlanner.totalBars(generated)
-        _messages.tryEmit("Structure appliquée (${bars} mes.) — Mode Morceau activé.")
+        val bars = SongTimelinePlanner.totalBars(generated, current.patterns)
+        val steps = SongTimelinePlanner.totalSteps(generated, current.patterns)
+        _messages.tryEmit("Structure appliquée ($steps pas · $bars mes.) — Mode Morceau activé.")
+    }
+
+    fun toggleSongEntryStemMute(entryId: String, stem: SongStem) {
+        commitProjectChange("Piste ${stem.label} section") { p ->
+            p.copy(songChain = SongTimelinePlanner.toggleStemMute(p.songChain, entryId, stem))
+        }
+    }
+
+    fun jumpToSongEntry(index: Int) {
+        val proj = _uiState.value.project
+        val sorted = proj.songChain.sortedBy { it.orderIndex }
+        if (sorted.isEmpty()) return
+        val safeIdx = index.coerceIn(0, sorted.lastIndex)
+        val entry = sorted[safeIdx]
+        songRepeatCounter = 0
+        _uiState.update { it.copy(lastSongIndex = safeIdx) }
+        val targetPatId = if (proj.patterns.any { it.id == entry.patternId }) entry.patternId else proj.activePatternId
+        commitProjectChange("Section ${safeIdx + 1}", recordUndo = false) { p ->
+            p.copy(songMode = true, activePatternId = targetPatId)
+        }
+        if (!audioStats.value.isPlaying) {
+            audioEngine.setPlaying(true, withCountIn = false)
+        }
     }
 
     fun clearSongChain() {
+        songRepeatCounter = 0
+        _uiState.update { it.copy(lastSongIndex = 0) }
         commitProjectChange("Chaîne Morceau vidée") { p ->
             p.copy(songChain = emptyList(), songMode = false)
         }
@@ -1422,6 +1536,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setBassPatternLength(length: Int) {
+        val safe = length.coerceIn(MIN_STEPS, MAX_STEPS)
+        commitProjectChange("Basse : $safe pas") { proj ->
+            proj.copy(bassPattern = proj.bassPattern.resizedWithTile(safe))
+        }
+    }
+
     fun toggleBassStep(stepIndex: Int) {
         commitProjectChange("Basse : pas ${stepIndex + 1}") { proj ->
             val bp = proj.bassPattern
@@ -1538,6 +1659,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             while (updated.size < 3) updated.add(ModSlot())
             updated[index] = slot
             sp.copy(modSlots = updated)
+        }
+    }
+
+    fun setSynthPatternLength(length: Int) {
+        val safe = length.coerceIn(MIN_STEPS, MAX_STEPS)
+        commitProjectChange("Synthé : $safe pas") { proj ->
+            proj.copy(synthPattern = proj.synthPattern.resizedWithTile(safe))
         }
     }
 
@@ -1845,6 +1973,76 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _messages.tryEmit(e.message ?: "Assignation impossible.")
             }
         }
+    }
+
+    fun autoPopulatePadsFromLibrary(styleHint: String? = null) {
+        val state = _uiState.value
+        val samples = state.librarySamples
+        if (samples.isEmpty()) {
+            _messages.tryEmit("La bibliothèque est encore vide.")
+            return
+        }
+        val activeBank = state.activeBank.coerceIn(0, 1)
+        val hint = styleHint ?: state.project.kitType.id
+        val mapping = LibrarySampleMatcher.buildAutoKitMapping(samples, hint, activeBank)
+        if (mapping.isEmpty()) {
+            _messages.tryEmit("Aucun sample compatible trouvé dans la bibliothèque.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val assignedMap = mutableMapOf<Int, SampleItem>()
+            mapping.forEach { (padIdx, item) ->
+                runCatching {
+                    val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                    audioEngine.setCustomPadSample(padIdx, pcm)
+                    assignedMap[padIdx] = item
+                }
+            }
+            if (assignedMap.isEmpty()) {
+                _messages.tryEmit("Impossible de charger les samples de l'Auto-Kit.")
+                return@launch
+            }
+            commitProjectChange("Auto-Kit ${assignedMap.size} pads (Banque ${if (activeBank == 0) "A" else "B"})") { proj ->
+                proj.copy(
+                    pads = proj.pads.map { p ->
+                        val item = assignedMap[p.padIndex]
+                        if (item != null) {
+                            val shortName = item.name.uppercase().replace(Regex("[^A-Z0-9]"), "").take(6).ifBlank { "SMP" }
+                            p.copy(
+                                name = item.name.take(18),
+                                shortName = shortName,
+                                customSampleId = item.id,
+                            )
+                        } else {
+                            p
+                        }
+                    },
+                )
+            }
+            _messages.tryEmit("Auto-Kit prêt : ${assignedMap.size} pads chargés (Banque ${if (activeBank == 0) "A" else "B"}). ")
+        }
+    }
+
+    fun syncHarmony(fromBass: Boolean) {
+        val label = if (fromBass) "Harmonie Basse → Synthé" else "Harmonie Synthé → Basse"
+        commitProjectChange(label) { proj ->
+            StudioQuickTransforms.syncHarmony(proj, fromBass = fromBass)
+        }
+        val proj = _uiState.value.project
+        val rootName = MusicTheory.ROOT_NAMES.getOrElse(proj.bassParams.rootNote) { "C" }
+        _messages.tryEmit("$label : $rootName ${proj.bassParams.scale.label}.")
+    }
+
+    fun syncAllModuleLengths(targetLength: Int) {
+        val safeLen = when {
+            targetLength >= 48 -> 64
+            targetLength >= 24 -> 32
+            else -> 16
+        }
+        commitProjectChange("Tous modules → $safeLen pas") { proj ->
+            StudioQuickTransforms.syncAllModuleLengths(proj, safeLen)
+        }
+        _messages.tryEmit("Batterie, Basse et Synthé alignés sur $safeLen pas.")
     }
 
     fun processAndSaveSampleCopy(
@@ -2363,7 +2561,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (clean.isEmpty()) return
         val stSnapshot = _uiState.value
         val proj = stSnapshot.project
-        val libSummary = stSnapshot.librarySamples.take(16).map { "${it.id}|${it.name}|${it.category.id}" }
+        val libSummary = buildLibrarySummaryForAi(stSnapshot.librarySamples)
         val ctx = StudioAiContext(
             bpm = proj.bpm,
             swingPercent = proj.swingPercent,
@@ -2455,7 +2653,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             bassPresetId = proj.bassParams.presetId,
             synthPresetId = proj.synthParams.presetId,
             patternLengthSteps = proj.activePattern?.safeLength ?: 16,
-            librarySamplesSummary = stSnapshot.librarySamples.take(16).map { "${it.id}|${it.name}|${it.category.id}" },
+            librarySamplesSummary = buildLibrarySummaryForAi(stSnapshot.librarySamples),
             controlMode = stSnapshot.aiControlMode,
         )
         val offlinePlan = com.example.ai.OfflineMusicalFallback.generatePlan(
@@ -3096,19 +3294,51 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun buildLibrarySummaryForAi(samples: List<SampleItem>, limit: Int = 36): List<String> {
+        if (samples.isEmpty()) return emptyList()
+        val ranked = samples.sortedWith(
+            compareByDescending<SampleItem> { it.isFavorite }
+                .thenByDescending { it.source != SampleSource.FACTORY }
+                .thenBy { it.category.ordinal },
+        )
+        // Assure une diversité de catégories avant de compléter jusqu'à [limit]
+        val picked = LinkedHashMap<String, SampleItem>()
+        SampleCategory.selectableCategories.forEach { cat ->
+            if (picked.size >= limit) return@forEach
+            ranked.firstOrNull { it.category == cat && it.id !in picked }?.let { picked[it.id] = it }
+        }
+        ranked.forEach { item ->
+            if (picked.size >= limit) return@forEach
+            picked.putIfAbsent(item.id, item)
+        }
+        return picked.values.map { item ->
+            val favFlag = if (item.isFavorite) "1" else "0"
+            val cleanTags = item.tags.replace("|", " ").take(48)
+            "${item.id}|${item.name.replace("|", " ")}|${item.category.id}|$cleanTags|$favFlag"
+        }
+    }
+
     fun loadWaveformPreview(item: SampleItem) {
         if (_uiState.value.waveformPreviews.containsKey(item.id)) return
-        viewModelScope.launch(Dispatchers.IO) {
+        if (!inFlightWaveforms.add(item.id)) return
+        viewModelScope.launch(waveformDispatcher) {
             try {
                 val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
                 val waveform = AudioSampleProcessor.computeWaveformPreview(pcm, bins = 48)
                 _uiState.update { st ->
-                    st.copy(waveformPreviews = st.waveformPreviews + (item.id to waveform))
+                    val base = if (st.waveformPreviews.size >= 128) {
+                        st.waveformPreviews.entries.drop(1).associate { it.key to it.value }
+                    } else {
+                        st.waveformPreviews
+                    }
+                    st.copy(waveformPreviews = base + (item.id to waveform))
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
                 AppErrorLog.warn("Library", "Impossible de calculer la forme d'onde (${item.id})", err.message.orEmpty())
+            } finally {
+                inFlightWaveforms.remove(item.id)
             }
         }
     }

@@ -255,6 +255,15 @@ object AiActionValidator {
                 val macro = InstantLiveMacro.entries.firstOrNull { it.id == macroId } ?: return null
                 AiAction.TriggerLiveMacro(macro)
             }
+            "set_pattern_length", "pattern_length" -> {
+                val rawLen = obj.optInt("length_steps", obj.optInt("length", 16))
+                val snapped = when {
+                    rawLen >= 48 -> 64
+                    rawLen >= 24 -> 32
+                    else -> 16
+                }
+                AiAction.SetPatternLength(snapped)
+            }
             else -> null
         }
     }
@@ -403,6 +412,9 @@ object AiActionValidator {
                 }
                 is AiAction.TriggerLiveMacro -> {
                     com.example.live.StudioQuickTransforms.applyInstantMacro(current, action.macro)
+                }
+                is AiAction.SetPatternLength -> {
+                    com.example.live.StudioQuickTransforms.syncAllModuleLengths(current, action.lengthSteps)
                 }
             }
         }

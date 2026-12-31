@@ -38,6 +38,7 @@ data class GeneratedFactorySample(
  */
 object FactorySamplePack {
     const val PACK_TAG = "factory_pack_v1"
+    const val PACK_TAG_V2 = "factory_pack_v2"
     const val AUTHOR = "PulseForge Synth"
 
     val specs: List<FactorySampleSpec> = listOf(
@@ -116,12 +117,148 @@ object FactorySamplePack {
         FactorySampleSpec("synth_06", "Lead Saw AntiAlias A", SampleCategory.SYNTH, "lead saw synth", "A"),
     )
 
+    /** Extension v2 (20 sons additionnels : Voix, Maroc Oud/Guembri, Amapiano/Phonk/Drill, Rhodes, FX). */
+    val v2Specs: List<FactorySampleSpec> = listOf(
+        // --- 4 Voix / Formants ---
+        FactorySampleSpec("vocal_01", "Vocal Chop Breath", SampleCategory.VOCAL, "vocal chop breath air"),
+        FactorySampleSpec("vocal_02", "Vocal Hey Shout", SampleCategory.VOCAL, "vocal hey shout hype trap"),
+        FactorySampleSpec("vocal_03", "Vocal Formant Ah", SampleCategory.VOCAL, "vocal formant choir pad", "Am"),
+        FactorySampleSpec("vocal_04", "Vocal Talkbox Hit", SampleCategory.VOCAL, "vocal talkbox funk synth", "C"),
+
+        // --- 3 Marocains / Maghreb enrichis ---
+        FactorySampleSpec("maroc_01", "Oud Pluck Maqâm D", SampleCategory.MOROCCAN, "maroc oud maqam cordes pluck", "D"),
+        FactorySampleSpec("maroc_02", "Guembri Bass Gnawa G", SampleCategory.MOROCCAN, "maroc guembri gnawa bass", "G"),
+        FactorySampleSpec("maroc_03", "Taarija Slap Crisp", SampleCategory.MOROCCAN, "maroc taarija slap perc chaabi"),
+
+        // --- 3 Basses modernes ---
+        FactorySampleSpec("bass_09", "Log Drum Amapiano G", SampleCategory.BASS, "bass amapiano log drum afro", "G", 112),
+        FactorySampleSpec("bass_10", "Phonk Cowbell Sub E", SampleCategory.BASS, "bass phonk drift cowbell sub", "E", 145),
+        FactorySampleSpec("bass_11", "Drill Reese Dark D#", SampleCategory.BASS, "bass drill reese dark slide", "D#", 142),
+
+        // --- 3 Synthés / Claviers ---
+        FactorySampleSpec("synth_07", "Rhodes Warm EP Fm7", SampleCategory.SYNTH, "chord rhodes ep lofi warm", "Fm"),
+        FactorySampleSpec("synth_08", "Tape Brass Afro Bb", SampleCategory.SYNTH, "synth brass afro tape stab", "Bb"),
+        FactorySampleSpec("synth_09", "Kalimba Bell Pluck C", SampleCategory.SYNTH, "pluck kalimba bell afro chill", "C"),
+
+        // --- 7 Drums & FX complémentaires ---
+        FactorySampleSpec("kick_11", "Kick Amapiano Soft", SampleCategory.KICK, "kick amapiano afro soft warm"),
+        FactorySampleSpec("snare_07", "Snare Phonk Dirty", SampleCategory.SNARE, "snare phonk memphis dirty"),
+        FactorySampleSpec("hat_11", "Hat Drill Counter", SampleCategory.HIHAT, "hat drill counter tight roll"),
+        FactorySampleSpec("perc_11", "Shekere Afro Groove", SampleCategory.PERC, "perc shekere afro shaker"),
+        FactorySampleSpec("perc_12", "Agogo Double Bell", SampleCategory.PERC, "perc agogo bell afro"),
+        FactorySampleSpec("fx_07", "FX Tape Stop Vinyle", SampleCategory.FX, "fx tape stop vinyle brake"),
+        FactorySampleSpec("fx_08", "FX Sub Drop Cinema", SampleCategory.FX, "fx sub drop impact down"),
+    )
+
+    /** Extension v3 (40 sons additionnels : Kicks disto/raw/jazz, Snares drill/80s, Hats rolls, Percs bongo/conga, Maroc riq/flûte, Basses 303/donk/reese/slap, Voix siren/chant, Synthés rhodes/orgue/marimba/supersaw/flûte/pizz, FX vinyl/reverse/laser). */
+    val v3Specs: List<FactorySampleSpec> = listOf(
+        // --- 5 Kicks ---
+        FactorySampleSpec("kick_12", "Kick Hardstyle Raw", SampleCategory.KICK, "kick hardstyle raw distorted heavy punch", "G"),
+        FactorySampleSpec("kick_13", "Kick 808 Disto Heavy", SampleCategory.KICK, "kick 808 distorted saturated trap sub", "F"),
+        FactorySampleSpec("kick_14", "Kick Acoustic Jazz", SampleCategory.KICK, "kick acoustic jazz warm wood boombap"),
+        FactorySampleSpec("kick_15", "Kick Reggaeton Dembow", SampleCategory.KICK, "kick reggaeton dembow punch tight latin"),
+        FactorySampleSpec("kick_16", "Kick Cyber Tech", SampleCategory.KICK, "kick techno cyber industrial transient"),
+
+        // --- 6 Snares & Claps ---
+        FactorySampleSpec("snare_08", "Snare Drill Crack", SampleCategory.SNARE, "snare drill crack sharp tight"),
+        FactorySampleSpec("snare_09", "Snare G-Funk 70s", SampleCategory.SNARE, "snare funk 70s vintage warm"),
+        FactorySampleSpec("snare_10", "Snare Noise Verb 80s", SampleCategory.SNARE, "snare 80s gated reverb noise"),
+        FactorySampleSpec("snare_11", "Snare Trap Rimshot", SampleCategory.SNARE, "snare trap rimshot high wood"),
+        FactorySampleSpec("clap_05", "Clap Trap Slap", SampleCategory.CLAP, "clap trap slap wide hard"),
+        FactorySampleSpec("clap_06", "Clap Afro Wood", SampleCategory.CLAP, "clap afro organic wood ensemble"),
+
+        // --- 5 Hi-Hats & Shakers ---
+        FactorySampleSpec("hat_12", "Hat 808 Sizzle", SampleCategory.HIHAT, "hat closed 808 sizzle trap roll"),
+        FactorySampleSpec("hat_13", "Hat Lo-Fi Dust", SampleCategory.HIHAT, "hat closed lofi vinyl dust soft"),
+        FactorySampleSpec("hat_14", "Hat Tambourine Afro", SampleCategory.HIHAT, "hat perc tambourine jingle afro"),
+        FactorySampleSpec("hat_15", "Hat 909 Open Crisp", SampleCategory.HIHAT, "hat open 909 crisp bright club"),
+        FactorySampleSpec("hat_16", "Hat Trap Triplet", SampleCategory.HIHAT, "hat trap roll triplet tight metallic"),
+
+        // --- 5 Percussions ---
+        FactorySampleSpec("perc_13", "Bongo High Slap", SampleCategory.PERC, "perc bongo slap latin acoustic"),
+        FactorySampleSpec("perc_14", "Conga Tumbao Low", SampleCategory.PERC, "perc conga tumbao low latin warm"),
+        FactorySampleSpec("perc_15", "Woodblock Clave", SampleCategory.PERC, "perc clave woodblock sharp latin"),
+        FactorySampleSpec("perc_16", "Cabasa Spin", SampleCategory.PERC, "perc cabasa metal spin shaker"),
+        FactorySampleSpec("perc_17", "Timbal Rimshot", SampleCategory.PERC, "perc timbal rimshot latin bell"),
+
+        // --- 4 Marocains & Orientaux ---
+        FactorySampleSpec("maroc_04", "Riq Shakshaka", SampleCategory.MOROCCAN, "maroc riq jingle shakshaka perc"),
+        FactorySampleSpec("maroc_05", "Guembri Slap High", SampleCategory.MOROCCAN, "maroc guembri gnawa slap high cordes", "C"),
+        FactorySampleSpec("maroc_06", "Krakeb Shuffle Gnawa", SampleCategory.MOROCCAN, "maroc krakeb qraqeb gnawa shuffle metal"),
+        FactorySampleSpec("maroc_07", "Ney Breath Flute D", SampleCategory.MOROCCAN, "maroc ney breath flute oriental air", "D"),
+
+        // --- 5 Basses modernes ---
+        FactorySampleSpec("bass_12", "Acid 303 Squelch A", SampleCategory.BASS, "bass acid 303 resonance squelch", "A", 128),
+        FactorySampleSpec("bass_13", "Reese UK Dark F", SampleCategory.BASS, "bass reese dnb uk dark detuned", "F", 172),
+        FactorySampleSpec("bass_14", "Donk Bass Hard D", SampleCategory.BASS, "bass donk hardstyle bounce punch", "D", 150),
+        FactorySampleSpec("bass_15", "Funk Slap Bass E", SampleCategory.BASS, "bass funk slap pop electric", "E", 100),
+        FactorySampleSpec("bass_16", "808 Sub Rumble B", SampleCategory.BASS, "bass 808 sub rumble deep 30hz", "B", 130),
+
+        // --- 4 Voix & Formants ---
+        FactorySampleSpec("vocal_05", "Vocal Siren Trap", SampleCategory.VOCAL, "vocal siren scream trap hook"),
+        FactorySampleSpec("vocal_06", "Vocal Yeah Hype", SampleCategory.VOCAL, "vocal yeah shout hype rap"),
+        FactorySampleSpec("vocal_07", "Vocal Ambient Chop Em", SampleCategory.VOCAL, "vocal chop ambient drone ether", "Em"),
+        FactorySampleSpec("vocal_08", "Vocal Chant Drill", SampleCategory.VOCAL, "vocal chant drill dark choir", "C"),
+
+        // --- 6 Synthés & Claviers ---
+        FactorySampleSpec("synth_10", "Rhodes Lo-Fi Ebm7", SampleCategory.SYNTH, "chord rhodes lofi ebm7 electric piano", "Ebm"),
+        FactorySampleSpec("synth_11", "Organ House Stab C", SampleCategory.SYNTH, "chord organ house 90s stab", "C"),
+        FactorySampleSpec("synth_12", "Marimba Tropical Pluck G", SampleCategory.SYNTH, "pluck marimba tropical afro bell", "G"),
+        FactorySampleSpec("synth_13", "Supersaw Trance Stab F", SampleCategory.SYNTH, "lead saw supersaw trance edm", "F"),
+        FactorySampleSpec("synth_14", "Flute Oriental Lead A", SampleCategory.SYNTH, "lead flute oriental breathy vibrato", "A"),
+        FactorySampleSpec("synth_15", "Pizzicato Strings Dm", SampleCategory.SYNTH, "chord pluck pizzicato strings analog", "Dm"),
+
+        // --- 5 FX ---
+        FactorySampleSpec("fx_09", "FX Vinyl Crackle Loop", SampleCategory.FX, "fx vinyl crackle dust texture lofi"),
+        FactorySampleSpec("fx_10", "FX Reverse Cymbal Swell", SampleCategory.FX, "fx reverse cymbal swell transition"),
+        FactorySampleSpec("fx_11", "FX White Noise Rise", SampleCategory.FX, "fx noise white riser sweep build"),
+        FactorySampleSpec("fx_12", "FX 8-Bit Laser Arcade", SampleCategory.FX, "fx laser 8bit chiptune arcade retro"),
+        FactorySampleSpec("fx_13", "FX Sci-Fi Drone Sub", SampleCategory.FX, "fx drone sci-fi sub space cinema"),
+    )
+
+    const val PACK_TAG_V3 = "factory_pack_v3"
+
+    val allSpecs: List<FactorySampleSpec> = specs + v2Specs + v3Specs
+
+    fun packTagFor(specId: String): String = when {
+        v3Specs.any { it.id == specId } -> PACK_TAG_V3
+        v2Specs.any { it.id == specId } -> PACK_TAG_V2
+        else -> PACK_TAG
+    }
+
     fun generateAll(sampleRate: Int): List<GeneratedFactorySample> {
         val sr = sampleRate.coerceIn(22050, 96000)
         return specs.mapIndexed { idx, spec ->
             GeneratedFactorySample(
                 spec = spec,
                 pcm = generate(spec.id, sr, seed = 1000 + idx * 97),
+                sampleRate = sr,
+            )
+        }
+    }
+
+    /**
+     * Génère uniquement les sons d'usine manquants (v1 + v2 + v3), sans dupliquer les samples déjà présents.
+     */
+    fun generateMissingSpecs(
+        existingTags: List<String>,
+        existingNames: Set<String>,
+        sampleRate: Int,
+    ): List<GeneratedFactorySample> {
+        val sr = sampleRate.coerceIn(22050, 96000)
+        val hasV1 = existingTags.any { it.contains(PACK_TAG) }
+        val hasV2 = existingTags.any { it.contains(PACK_TAG_V2) }
+        val hasV3 = existingTags.any { it.contains(PACK_TAG_V3) }
+        val candidates = buildList {
+            if (!hasV1) addAll(specs)
+            if (!hasV2) addAll(v2Specs)
+            if (!hasV3) addAll(v3Specs)
+        }.filter { spec -> spec.name.lowercase() !in existingNames }
+        return candidates.mapIndexed { idx, spec ->
+            val globalIdx = allSpecs.indexOfFirst { it.id == spec.id }.coerceAtLeast(idx)
+            GeneratedFactorySample(
+                spec = spec,
+                pcm = generate(spec.id, sr, seed = 1000 + globalIdx * 97),
                 sampleRate = sr,
             )
         }
@@ -206,6 +343,99 @@ object FactorySamplePack {
             "synth_04" -> synthChord(sr, midis = intArrayOf(50, 53, 57, 60), durSec = 1.6f, saw = true, cutoffAlpha = 0.14f)
             "synth_05" -> synthPluck(sr, midi = 67, durSec = 0.55f)
             "synth_06" -> synthLead(sr, midi = 69, durSec = 0.85f)
+
+            // v2 Voix / Formants
+            "vocal_01" -> synthVocalFormant(sr, hz = 280f, f1 = 700f, f2 = 1220f, durSec = 0.24f, breathy = 0.72f, rng = rng)
+            "vocal_02" -> synthVocalFormant(sr, hz = 240f, f1 = 560f, f2 = 1850f, durSec = 0.22f, breathy = 0.35f, pitchDrop = 0.18f, rng = rng)
+            "vocal_03" -> synthVocalFormant(sr, hz = 220f, f1 = 730f, f2 = 1090f, durSec = 0.95f, breathy = 0.20f, rng = rng)
+            "vocal_04" -> synthVocalFormant(sr, hz = 196f, f1 = 440f, f2 = 1520f, durSec = 0.42f, breathy = 0.12f, talkbox = true, rng = rng)
+
+            // v2 Maroc
+            "maroc_01" -> synthOudPluck(sr, midi = 50, durSec = 0.85f, rng = rng)
+            "maroc_02" -> synthGuembri(sr, midi = 43, durSec = 0.68f, rng = rng)
+            "maroc_03" -> synthDarboukaTek(sr, durSec = 0.19f, rng = rng)
+
+            // v2 Basses modernes
+            "bass_09" -> synthLogDrum(sr, midi = 43, durSec = 0.65f)
+            "bass_10" -> synth808(sr, midi = 40, durSec = 0.78f, drive = 2.6f, glideSemis = 5f, sawMix = 0.30f)
+            "bass_11" -> synth808(sr, midi = 39, durSec = 1.05f, drive = 2.1f, glideSemis = 9f, sawMix = 0.65f)
+
+            // v2 Synthés
+            "synth_07" -> synthRhodes(sr, midis = intArrayOf(53, 56, 60, 63), durSec = 1.25f)
+            "synth_08" -> synthChord(sr, midis = intArrayOf(58, 62, 65, 69), durSec = 0.48f, saw = true, cutoffAlpha = 0.34f)
+            "synth_09" -> synthKalimba(sr, midi = 72, durSec = 0.62f)
+
+            // v2 Drums & FX
+            "kick_11" -> synthKick(sr, startHz = 122f, endHz = 48f, durSec = 0.38f, pDec = 0.042f, aDec = 0.16f, click = 0.14f, drive = 1.08f, lpfAlpha = 0.36f)
+            "snare_07" -> synthSnare(sr, toneHz = 172f, durSec = 0.25f, toneMix = 0.52f, noiseDec = 0.088f, drive = 2.15f, lpfAlpha = 0.45f, rng = rng)
+            "hat_11" -> synthHat(sr, durSec = 0.052f, decay = 0.011f, metallic = true, brightness = 0.94f, rng = rng)
+            "perc_11" -> synthShaker(sr, durSec = 0.18f, attackMs = 14f, decay = 0.055f, rng = rng)
+            "perc_12" -> synthRim(sr, hz1 = 680f, hz2 = 1020f, durSec = 0.16f)
+            "fx_07" -> synthTapeStop(sr, durSec = 0.62f)
+            "fx_08" -> synthSubDrop(sr, durSec = 1.15f)
+
+            // v3 Kicks
+            "kick_12" -> synthKick(sr, startHz = 280f, endHz = 45f, durSec = 0.42f, pDec = 0.025f, aDec = 0.19f, click = 0.70f, drive = 3.2f)
+            "kick_13" -> synthKick(sr, startHz = 160f, endHz = 38f, durSec = 0.88f, pDec = 0.048f, aDec = 0.45f, click = 0.40f, drive = 2.6f)
+            "kick_14" -> synthKick(sr, startHz = 138f, endHz = 55f, durSec = 0.29f, pDec = 0.038f, aDec = 0.11f, click = 0.18f, drive = 1.05f, lpfAlpha = 0.28f)
+            "kick_15" -> synthKick(sr, startHz = 185f, endHz = 52f, durSec = 0.26f, pDec = 0.026f, aDec = 0.10f, click = 0.48f, drive = 1.45f)
+            "kick_16" -> synthKick(sr, startHz = 310f, endHz = 48f, durSec = 0.28f, pDec = 0.018f, aDec = 0.12f, click = 0.65f, drive = 2.2f)
+
+            // v3 Snares & Claps
+            "snare_08" -> synthSnare(sr, toneHz = 260f, durSec = 0.16f, toneMix = 0.40f, noiseDec = 0.042f, drive = 2.1f, rng = rng)
+            "snare_09" -> synthSnare(sr, toneHz = 180f, durSec = 0.28f, toneMix = 0.62f, noiseDec = 0.090f, drive = 1.25f, lpfAlpha = 0.38f, rng = rng)
+            "snare_10" -> synthSnare(sr, toneHz = 220f, durSec = 0.38f, toneMix = 0.35f, noiseDec = 0.180f, drive = 1.45f, rng = rng)
+            "snare_11" -> synthRim(sr, hz1 = 580f, hz2 = 2100f, durSec = 0.11f)
+            "clap_05" -> synthClap(sr, durSec = 0.25f, bursts = 4, spacingMs = 8f, tailDec = 0.075f, toneHz = 1600f, rng = rng)
+            "clap_06" -> synthClap(sr, durSec = 0.22f, bursts = 3, spacingMs = 14f, tailDec = 0.060f, toneHz = 900f, rng = rng)
+
+            // v3 Hi-Hats & Shakers
+            "hat_12" -> synthHat(sr, durSec = 0.075f, decay = 0.016f, metallic = true, brightness = 0.95f, rng = rng)
+            "hat_13" -> synthHat(sr, durSec = 0.095f, decay = 0.024f, metallic = false, brightness = 0.42f, rng = rng)
+            "hat_14" -> synthShaker(sr, durSec = 0.16f, attackMs = 6f, decay = 0.048f, rng = rng)
+            "hat_15" -> synthHat(sr, durSec = 0.48f, decay = 0.160f, metallic = true, brightness = 0.92f, rng = rng)
+            "hat_16" -> synthHat(sr, durSec = 0.042f, decay = 0.009f, metallic = true, brightness = 0.88f, rng = rng)
+
+            // v3 Percussions
+            "perc_13" -> synthKick(sr, startHz = 420f, endHz = 280f, durSec = 0.18f, pDec = 0.018f, aDec = 0.065f, click = 0.32f, drive = 1.15f)
+            "perc_14" -> synthKick(sr, startHz = 210f, endHz = 110f, durSec = 0.32f, pDec = 0.030f, aDec = 0.120f, click = 0.20f, drive = 1.10f)
+            "perc_15" -> synthRim(sr, hz1 = 920f, hz2 = 1480f, durSec = 0.07f)
+            "perc_16" -> synthShaker(sr, durSec = 0.20f, attackMs = 12f, decay = 0.065f, rng = rng)
+            "perc_17" -> synthCowbell(sr, durSec = 0.22f)
+
+            // v3 Maroc & Orient
+            "maroc_04" -> synthQraqeb(sr, durSec = 0.21f, rng = rng)
+            "maroc_05" -> synthGuembri(sr, midi = 48, durSec = 0.55f, rng = rng)
+            "maroc_06" -> synthQraqeb(sr, durSec = 0.28f, rng = rng)
+            "maroc_07" -> synthNeyBreath(sr, midi = 62, durSec = 0.95f, rng = rng)
+
+            // v3 Basses
+            "bass_12" -> synth808(sr, midi = 33, durSec = 0.85f, drive = 2.4f, glideSemis = 7f, sawMix = 0.55f)
+            "bass_13" -> synth808(sr, midi = 41, durSec = 1.15f, drive = 1.9f, glideSemis = 0f, sawMix = 0.70f)
+            "bass_14" -> synthKick(sr, startHz = 480f, endHz = 58f, durSec = 0.28f, pDec = 0.022f, aDec = 0.11f, click = 0.55f, drive = 2.4f)
+            "bass_15" -> synthGuembri(sr, midi = 40, durSec = 0.62f, rng = rng)
+            "bass_16" -> synth808(sr, midi = 35, durSec = 1.40f, drive = 1.2f, glideSemis = 0f, sawMix = 0.05f)
+
+            // v3 Vocals
+            "vocal_05" -> synthVocalFormant(sr, hz = 330f, f1 = 800f, f2 = 1900f, durSec = 0.35f, breathy = 0.40f, pitchDrop = 0.25f, rng = rng)
+            "vocal_06" -> synthVocalFormant(sr, hz = 260f, f1 = 650f, f2 = 1450f, durSec = 0.25f, breathy = 0.25f, talkbox = true, rng = rng)
+            "vocal_07" -> synthVocalFormant(sr, hz = 165f, f1 = 480f, f2 = 1100f, durSec = 1.20f, breathy = 0.55f, rng = rng)
+            "vocal_08" -> synthVocalFormant(sr, hz = 130f, f1 = 520f, f2 = 980f, durSec = 0.65f, breathy = 0.20f, rng = rng)
+
+            // v3 Synthés
+            "synth_10" -> synthRhodes(sr, midis = intArrayOf(51, 54, 58, 61), durSec = 1.35f)
+            "synth_11" -> synthChord(sr, midis = intArrayOf(60, 64, 67, 72), durSec = 0.38f, saw = false, cutoffAlpha = 0.45f)
+            "synth_12" -> synthKalimba(sr, midi = 67, durSec = 0.65f)
+            "synth_13" -> synthLead(sr, midi = 65, durSec = 0.95f)
+            "synth_14" -> synthPluck(sr, midi = 69, durSec = 0.72f)
+            "synth_15" -> synthChord(sr, midis = intArrayOf(50, 53, 57, 62), durSec = 0.32f, saw = true, cutoffAlpha = 0.36f)
+
+            // v3 FX
+            "fx_09" -> synthVinylCrackle(sr, durSec = 0.95f, rng = rng)
+            "fx_10" -> synthReverseCymbal(sr, durSec = 1.10f, rng = rng)
+            "fx_11" -> synthSweep(sr, durSec = 1.40f, rng = rng)
+            "fx_12" -> synthLaser(sr, durSec = 0.22f)
+            "fx_13" -> synthSubDrop(sr, durSec = 1.60f)
 
             else -> synthKick(sr, 150f, 50f, 0.35f, 0.04f, 0.15f, 0.2f, 1.2f)
         }
@@ -717,6 +947,244 @@ object FactorySamplePack {
                 else -> 1f
             }
             out[i] = FastDsp.sanitize(lp * env)
+        }
+        return out
+    }
+
+    private fun synthVocalFormant(
+        sr: Int,
+        hz: Float,
+        f1: Float,
+        f2: Float,
+        durSec: Float,
+        breathy: Float,
+        pitchDrop: Float = 0f,
+        talkbox: Boolean = false,
+        rng: Random,
+    ): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        var p0 = 0f
+        var pf1 = 0f
+        var pf2 = 0f
+        val atkS = (sr * 0.014f).coerceAtLeast(24f)
+        val relStart = (n * 0.55f).toInt()
+        val relLen = (n - relStart).coerceAtLeast(1)
+        for (i in 0 until n) {
+            val t = i * invSr
+            val vib = 1f + 0.008f * FastDsp.fastSin01((t * 5.4f) % 1f)
+            val pitch = hz * (1f - pitchDrop * (t / durSec)) * vib
+            val dt = pitch * invSr
+            p0 += dt
+            if (p0 >= 1f) p0 -= 1f
+            val formShift = if (talkbox) 1f + 0.35f * sin(2f * PI.toFloat() * t * 3.5f) else 1f
+            pf1 = (pf1 + f1 * formShift * invSr) % 1f
+            pf2 = (pf2 + f2 * formShift * invSr) % 1f
+            var saw = (2f * p0 - 1f) - FastDsp.polyBlep(p0, dt)
+            if (talkbox) saw = FastDsp.fastTanh(saw * 2.2f)
+            val formants = FastDsp.fastSin01(pf1) * 0.55f + FastDsp.fastSin01(pf2) * 0.32f
+            val carrier = saw * (0.45f + 0.55f * formants)
+            val air = (rng.nextFloat() * 2f - 1f) * breathy * 0.45f
+            val env = when {
+                i < atkS -> i / atkS
+                i > relStart -> 1f - (i - relStart).toFloat() / relLen
+                else -> 1f
+            } * exp(-t / (durSec * 0.72f))
+            out[i] = FastDsp.sanitize(FastDsp.softLimit((carrier + air) * env * 1.15f))
+        }
+        return out
+    }
+
+    private fun synthOudPluck(sr: Int, midi: Int, durSec: Float, rng: Random): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        val hz = FastDsp.midiToFreq(midi)
+        var p1 = 0f
+        var p2 = 0f
+        var lp = 0f
+        for (i in 0 until n) {
+            val t = i * invSr
+            p1 = (p1 + hz * invSr) % 1f
+            p2 = (p2 + hz * 2.003f * invSr) % 1f
+            val body = FastDsp.fastSin01(p1) * 0.65f + FastDsp.fastSin01(p2) * 0.25f * exp(-t / 0.14f)
+            val pick = (rng.nextFloat() * 2f - 1f) * exp(-t / 0.008f) * 0.42f
+            val alpha = (0.12f + 0.48f * exp(-t / 0.11f)).coerceIn(0.06f, 0.7f)
+            lp += (body + pick - lp) * alpha
+            val env = (i / (sr * 0.003f).coerceAtLeast(8f)).coerceAtMost(1f) * exp(-t / 0.30f)
+            out[i] = FastDsp.sanitize(FastDsp.softLimit(lp * env * 1.25f))
+        }
+        return out
+    }
+
+    private fun synthGuembri(sr: Int, midi: Int, durSec: Float, rng: Random): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        val baseHz = FastDsp.midiToFreq(midi)
+        var p = 0f
+        var lp = 0f
+        for (i in 0 until n) {
+            val t = i * invSr
+            val hz = baseHz * (1f + 0.14f * exp(-t / 0.018f))
+            p = (p + hz * invSr) % 1f
+            val stringWave = FastDsp.fastSin01(p) * 0.75f + FastDsp.fastSin01((p * 2f) % 1f) * 0.25f
+            val woodTap = (rng.nextFloat() * 2f - 1f) * exp(-t / 0.012f) * 0.55f
+            lp += (stringWave + woodTap - lp) * 0.22f
+            val env = exp(-t / 0.24f)
+            out[i] = FastDsp.sanitize(FastDsp.softLimit(lp * env * 1.35f))
+        }
+        return out
+    }
+
+    private fun synthLogDrum(sr: Int, midi: Int, durSec: Float): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        val baseHz = FastDsp.midiToFreq(midi)
+        var p = 0f
+        var overP = 0f
+        for (i in 0 until n) {
+            val t = i * invSr
+            val hz = baseHz + baseHz * 1.4f * exp(-t / 0.022f)
+            p = (p + hz * invSr) % 1f
+            overP = (overP + (hz * 2.5f) * invSr) % 1f
+            val logBody = FastDsp.fastSin01(p) * exp(-t / 0.22f)
+            val knock = FastDsp.fastSin01(overP) * exp(-t / 0.028f) * 0.45f
+            out[i] = FastDsp.sanitize(FastDsp.fastTanh((logBody + knock) * 1.55f))
+        }
+        return out
+    }
+
+    private fun synthRhodes(sr: Int, midis: IntArray, durSec: Float): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        val phases = FloatArray(midis.size)
+        val bellPhases = FloatArray(midis.size)
+        val dts = FloatArray(midis.size) { FastDsp.midiToFreq(midis[it]) * invSr }
+        val invVoices = 1f / midis.size.coerceAtLeast(1)
+        val atkS = (sr * 0.008f).coerceAtLeast(16f)
+        for (i in 0 until n) {
+            val t = i * invSr
+            var sum = 0f
+            for (v in midis.indices) {
+                phases[v] = (phases[v] + dts[v]) % 1f
+                bellPhases[v] = (bellPhases[v] + dts[v] * 4f) % 1f
+                val tone = FastDsp.fastSin01(phases[v])
+                val tine = FastDsp.fastSin01(bellPhases[v]) * exp(-t / 0.09f) * 0.28f
+                sum += tone + tine
+            }
+            val trem = 0.85f + 0.15f * FastDsp.fastSin01((t * 4.0f) % 1f)
+            val env = (i / atkS).coerceAtMost(1f) * exp(-t / (durSec * 0.62f))
+            out[i] = FastDsp.sanitize(FastDsp.softLimit(sum * invVoices * trem * env * 1.15f))
+        }
+        return out
+    }
+
+    private fun synthKalimba(sr: Int, midi: Int, durSec: Float): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        val hz = FastDsp.midiToFreq(midi)
+        var p1 = 0f
+        var p2 = 0f
+        for (i in 0 until n) {
+            val t = i * invSr
+            p1 = (p1 + hz * invSr) % 1f
+            p2 = (p2 + hz * 3.98f * invSr) % 1f
+            val tine = FastDsp.fastSin01(p1) * exp(-t / 0.20f)
+            val ping = FastDsp.fastSin01(p2) * exp(-t / 0.025f) * 0.35f
+            out[i] = FastDsp.sanitize(FastDsp.softLimit(tine + ping))
+        }
+        return out
+    }
+
+    private fun synthTapeStop(sr: Int, durSec: Float): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        var p = 0f
+        for (i in 0 until n) {
+            val u = i.toFloat() / n
+            val hz = 440f * ((1f - u).coerceAtLeast(0.04f) * (1f - u).coerceAtLeast(0.04f))
+            val dt = hz * invSr
+            p += dt
+            if (p >= 1f) p -= 1f
+            val saw = (2f * p - 1f) - FastDsp.polyBlep(p, dt)
+            val env = (1f - u * 0.85f) * sin((1f - u * 0.5f) * PI).toFloat()
+            out[i] = FastDsp.sanitize(FastDsp.softLimit(saw * env))
+        }
+        return out
+    }
+
+    private fun synthSubDrop(sr: Int, durSec: Float): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        var p = 0f
+        for (i in 0 until n) {
+            val t = i * invSr
+            val u = i.toFloat() / n
+            val hz = 96f * exp(-u * 1.45f) + 26f
+            p = (p + hz * invSr) % 1f
+            val env = (i / (sr * 0.006f).coerceAtLeast(16f)).coerceAtMost(1f) * (1f - u * 0.9f)
+            out[i] = FastDsp.sanitize(FastDsp.fastTanh(FastDsp.fastSin01(p) * 1.4f) * env)
+        }
+        return out
+    }
+
+    private fun synthNeyBreath(sr: Int, midi: Int, durSec: Float, rng: Random): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        val hz = FastDsp.midiToFreq(midi)
+        var p = 0f
+        var lp = 0f
+        val breathAlpha = (2f * PI * 1800f / sr).toFloat().coerceIn(0.05f, 0.85f)
+        for (i in 0 until n) {
+            val t = i * invSr
+            val vibrato = 1f + 0.015f * FastDsp.fastSin01((t * 5.2f) % 1f)
+            p = (p + hz * vibrato * invSr) % 1f
+            val tone = FastDsp.fastSin01(p)
+            val noise = rng.nextFloat() * 2f - 1f
+            lp += breathAlpha * (noise - lp)
+            val env = sin(t / durSec * PI).toFloat().coerceAtLeast(0f)
+            val mixed = tone * 0.72f + lp * 0.28f
+            out[i] = FastDsp.sanitize(FastDsp.softLimit(mixed * env))
+        }
+        return out
+    }
+
+    private fun synthVinylCrackle(sr: Int, durSec: Float, rng: Random): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        var lp = 0f
+        for (i in 0 until n) {
+            val t = i * invSr
+            val white = rng.nextFloat() * 2f - 1f
+            lp += 0.08f * (white - lp)
+            val pop = if (rng.nextFloat() < 0.003f) (rng.nextFloat() * 2f - 1f) * 0.85f else 0f
+            val env = (0.75f + 0.25f * FastDsp.fastSin01((t * 0.8f) % 1f)).coerceAtLeast(0f)
+            out[i] = FastDsp.sanitize(FastDsp.softLimit((lp * 0.25f + pop) * env))
+        }
+        return out
+    }
+
+    private fun synthReverseCymbal(sr: Int, durSec: Float, rng: Random): FloatArray {
+        val n = (sr * durSec).toInt().coerceAtLeast(64)
+        val out = FloatArray(n)
+        val invSr = 1f / sr
+        var hp = 0f
+        for (i in 0 until n) {
+            val u = i.toFloat() / n
+            val swell = u * u * u
+            val noise = rng.nextFloat() * 2f - 1f
+            hp = noise - hp * 0.85f
+            val tone = FastDsp.fastSin01((i * 4400f * invSr) % 1f) * 0.35f
+            out[i] = FastDsp.sanitize(FastDsp.softLimit((hp * 0.65f + tone) * swell))
         }
         return out
     }

@@ -139,6 +139,19 @@ class RoomProjectRepository(
         }
 
         val studioBundle = StudioStateCodec.decode(dao.getStudioState(projectId)?.payloadJson)
+        val mergedSongEntries = songEntries.mapIndexed { idx, entry ->
+            val muteMatch = studioBundle.songSectionMutes.firstOrNull { it.entryId == entry.id }
+                ?: studioBundle.songSectionMutes.firstOrNull { it.orderIndex == entry.orderIndex || it.orderIndex == idx }
+            if (muteMatch != null) {
+                entry.copy(
+                    muteDrums = muteMatch.muteDrums,
+                    muteBass = muteMatch.muteBass,
+                    muteSynth = muteMatch.muteSynth,
+                )
+            } else {
+                entry
+            }
+        }
         val padsWithSamples = pads.map { p ->
             val customId = studioBundle.padSampleIds[p.padIndex]
             if (customId != null) p.copy(customSampleId = customId) else p
@@ -154,7 +167,7 @@ class RoomProjectRepository(
             pads = padsWithSamples,
             patterns = finalPatterns,
             activePatternId = activeId,
-            songChain = songEntries,
+            songChain = mergedSongEntries,
             songMode = proj.songMode,
             bassParams = studioBundle.bassParams,
             bassPattern = studioBundle.bassPattern,

@@ -75,6 +75,20 @@ data class CreditItem(
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
+data class SampleSeedEntry(
+    val name: String,
+    val pcm: FloatArray,
+    val sampleRate: Int,
+    val category: SampleCategory,
+    val source: SampleSource = SampleSource.FACTORY,
+    val license: SampleLicense = SampleLicense.CC0,
+    val author: String = "",
+    val sourceUrl: String = "",
+    val bpm: Int? = null,
+    val musicalKey: String? = null,
+    val tags: String = "",
+)
+
 /**
  * Interface de la bibliothèque de samples (remplaçable/testable).
  */
@@ -95,6 +109,23 @@ interface SampleLibraryEngine {
         musicalKey: String? = null,
         tags: String = "",
     ): SampleItem
+
+    suspend fun saveSamplesBatch(entries: List<SampleSeedEntry>): List<SampleItem> =
+        entries.map { entry ->
+            saveSamplePcm(
+                name = entry.name,
+                pcm = entry.pcm,
+                sampleRate = entry.sampleRate,
+                category = entry.category,
+                source = entry.source,
+                license = entry.license,
+                author = entry.author,
+                sourceUrl = entry.sourceUrl,
+                bpm = entry.bpm,
+                musicalKey = entry.musicalKey,
+                tags = entry.tags,
+            )
+        }
 
     suspend fun loadSamplePcm(item: SampleItem, targetSampleRate: Int): FloatArray
     suspend fun updateSample(item: SampleItem)

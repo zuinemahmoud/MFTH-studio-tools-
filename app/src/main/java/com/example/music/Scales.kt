@@ -14,14 +14,27 @@ enum class MusicalScale(
 ) {
     MINOR("minor", "Mineure", floatArrayOf(0f, 200f, 300f, 500f, 700f, 800f, 1000f)),
     MAJOR("major", "Majeure", floatArrayOf(0f, 200f, 400f, 500f, 700f, 900f, 1100f)),
+    HARMONIC_MINOR("harmonic_min", "Mineure harm.", floatArrayOf(0f, 200f, 300f, 500f, 700f, 800f, 1100f)),
+    MELODIC_MINOR("melodic_min", "Mineure mélod.", floatArrayOf(0f, 200f, 300f, 500f, 700f, 900f, 1100f)),
     DORIAN("dorian", "Dorien", floatArrayOf(0f, 200f, 300f, 500f, 700f, 900f, 1000f)),
     PHRYGIAN("phrygian", "Phrygien", floatArrayOf(0f, 100f, 300f, 500f, 700f, 800f, 1000f)),
+    LYDIAN("lydian", "Lydien", floatArrayOf(0f, 200f, 400f, 600f, 700f, 900f, 1100f)),
+    MIXOLYDIAN("mixolydian", "Mixolydien", floatArrayOf(0f, 200f, 400f, 500f, 700f, 900f, 1000f)),
+    LOCRIAN("locrian", "Locrien", floatArrayOf(0f, 100f, 300f, 500f, 600f, 800f, 1000f)),
+    BLUES("blues", "Blues", floatArrayOf(0f, 300f, 500f, 600f, 700f, 1000f)),
     PENTATONIC_MINOR("penta_min", "Penta min.", floatArrayOf(0f, 300f, 500f, 700f, 1000f)),
     PENTATONIC_MAJOR("penta_maj", "Penta maj.", floatArrayOf(0f, 200f, 400f, 700f, 900f)),
+    WHOLE_TONE("whole_tone", "Par tons", floatArrayOf(0f, 200f, 400f, 600f, 800f, 1000f)),
     HIJAZ("hijaz", "Maqâm Hijaz", floatArrayOf(0f, 100f, 400f, 500f, 700f, 800f, 1000f)),
     BAYATI("bayati", "Maqâm Bayati", floatArrayOf(0f, 150f, 300f, 500f, 700f, 800f, 1000f), isMicrotonal = true),
     RAST("rast", "Maqâm Rast", floatArrayOf(0f, 200f, 350f, 500f, 700f, 900f, 1050f), isMicrotonal = true),
+    SIKAH("sikah", "Maqâm Sikah", floatArrayOf(0f, 150f, 350f, 500f, 700f, 850f, 1050f), isMicrotonal = true),
     SABA("saba", "Maqâm Saba", floatArrayOf(0f, 150f, 300f, 400f, 700f, 800f, 1000f), isMicrotonal = true),
+    NAHAWAND("nahawand", "Maqâm Nahawand", floatArrayOf(0f, 200f, 300f, 500f, 700f, 800f, 1100f)),
+    KURD("kurd", "Maqâm Kurd", floatArrayOf(0f, 100f, 300f, 500f, 700f, 800f, 1000f)),
+    AJAM("ajam", "Maqâm Ajam", floatArrayOf(0f, 200f, 400f, 500f, 700f, 900f, 1100f)),
+    IN_SEN("in_sen", "In Sen (Japon)", floatArrayOf(0f, 100f, 500f, 700f, 1000f)),
+    HIRAJOSHI("hirajoshi", "Hirajōshi", floatArrayOf(0f, 200f, 300f, 700f, 800f)),
     CHROMATIC("chromatic", "Chromatique", floatArrayOf(0f, 100f, 200f, 300f, 400f, 500f, 600f, 700f, 800f, 900f, 1000f, 1100f));
 
     companion object {

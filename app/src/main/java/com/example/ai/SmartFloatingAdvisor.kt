@@ -20,6 +20,8 @@ enum class SmartActionType {
     EXPORT_STUDIO,
     OPEN_DIAGNOSTIC,
     QUICK_AI_ACTION,
+    AUTO_KIT_LIBRARY,
+    SYNC_ALL_32,
 }
 
 /**
@@ -228,11 +230,11 @@ object SmartFloatingAdvisor {
             }
 
             StudioDestination.LIBRARY -> SmartRecommendation(
-                id = "lib_ai",
-                label = "Assistant IA rapide",
-                subtitle = "Adapte le pattern aux samples importés",
-                actionType = SmartActionType.OPEN_AI_SHEET,
-                badgeText = recBadge ?: "IA",
+                id = "lib_auto_kit",
+                label = "Auto-Kit 16 Pads",
+                subtitle = "Remplit automatiquement les 16 pads avec ta bibliothèque",
+                actionType = SmartActionType.AUTO_KIT_LIBRARY,
+                badgeText = recBadge ?: "KIT",
             )
 
             StudioDestination.AI -> SmartRecommendation(

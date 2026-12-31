@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,8 +53,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.isActive
 import com.example.ai.AiQuickAction
@@ -100,10 +104,20 @@ fun SynthScreen(
     onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
     onOpenAiQuickSheet: () -> Unit = {},
     onApplyChordProgression: ((SynthChordProgression) -> Unit)? = null,
+    onSetPatternLength: (Int) -> Unit = {},
+    onSyncToBass: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
     var inputMode by remember { mutableStateOf(SynthInputMode.CHORDS) }
+    var pageIndex by remember { mutableIntStateOf(0) }
+    val safeLength = pattern.safeLength
+    val pageSize = 16
+    val totalPages = ((safeLength - 1) / pageSize) + 1
+    val safePage = pageIndex.coerceIn(0, totalPages - 1)
+    val startStep = safePage * pageSize
+    val endStep = (startStep + pageSize).coerceAtMost(safeLength)
+    val stepCount = (endStep - startStep).coerceAtLeast(1)
     val accent = tokens.accentSecondary
     val romanDegrees = listOf("I", "II", "III", "IV", "V", "VI", "VII")
 
@@ -203,6 +217,40 @@ fun SynthScreen(
                     selected = params.scale == sc,
                     onClick = { onUpdateParams { it.copy(scale = sc) } },
                     label = { Text(sc.label, style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+        }
+
+        // Tonalité + Synchronisation directe avec la Basse
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            FilterChip(
+                selected = false,
+                onClick = onSyncToBass,
+                label = {
+                    Text(
+                        "Sync → Basse",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = tokens.accentSuccess.copy(alpha = 0.20f),
+                    labelColor = tokens.accentSuccess,
+                ),
+                modifier = Modifier.testTag("synth_sync_to_bass_button"),
+            )
+            MusicTheory.ROOT_NAMES.forEachIndexed { idx, name ->
+                FilterChip(
+                    selected = params.rootNote == idx,
+                    onClick = { onUpdateParams { it.copy(rootNote = idx) } },
+                    label = { Text(name, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("synth_root_chip_$idx"),
                 )
             }
         }
@@ -413,10 +461,12 @@ fun SynthScreen(
         val rootLabel = MusicTheory.ROOT_NAMES[Math.floorMod(params.rootNote, 12)]
         val activeProgressionId = remember(pattern) {
             val activeHits = pattern.steps
-                .filter { it.index < pattern.safeLength && it.active }
-                .map { it.index to it.chordDegree }
+                .take(pattern.safeLength)
+                .map { it.active to it.chordDegree }
             synthChordProgressions.firstOrNull { prog ->
-                prog.hits.map { it.stepIndex to it.degree } == activeHits
+                prog.toPattern(pattern.safeLength).steps
+                    .take(pattern.safeLength)
+                    .map { it.active to it.chordDegree } == activeHits
             }?.id
         }
         Column(
@@ -501,9 +551,56 @@ fun SynthScreen(
                 }
             }
 
-            // Progression d'accords (16 pas) dessinée sur un seul Canvas
+            // Longueur 16 / 32 / 64 pas & pagination 16 pas pour accords Synthé
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                listOf(16, 32, 64).forEach { lenPreset ->
+                    FilterChip(
+                        selected = safeLength == lenPreset,
+                        onClick = { onSetPatternLength(lenPreset) },
+                        label = { Text("${lenPreset}p", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accent.copy(alpha = 0.25f),
+                            selectedLabelColor = accent,
+                        ),
+                        modifier = Modifier.testTag("synth_len_${lenPreset}_chip"),
+                    )
+                }
+                if (totalPages > 1) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { pageIndex = (safePage - 1).coerceAtLeast(0) },
+                            enabled = safePage > 0,
+                            modifier = Modifier.testTag("synth_page_prev"),
+                        ) {
+                            Icon(Icons.Filled.ChevronLeft, contentDescription = "Page précédente")
+                        }
+                        Text(
+                            text = "Page ${safePage + 1}/$totalPages",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textPrimary,
+                        )
+                        IconButton(
+                            onClick = { pageIndex = (safePage + 1).coerceAtMost(totalPages - 1) },
+                            enabled = safePage < totalPages - 1,
+                            modifier = Modifier.testTag("synth_page_next"),
+                        ) {
+                            Icon(Icons.Filled.ChevronRight, contentDescription = "Page suivante")
+                        }
+                    }
+                }
+            }
+
+            // Progression d'accords (16 pas par page) dessinée sur un seul Canvas
             SynthChordStripCanvas(
                 pattern = pattern,
+                startStep = startStep,
+                stepCount = stepCount,
                 romanDegrees = romanDegrees,
                 currentStep = currentStep,
                 isPlaying = isPlaying,
@@ -515,7 +612,7 @@ fun SynthScreen(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .height(52.dp),
             )
         }
 
@@ -620,6 +717,8 @@ fun SynthScreen(
 @Composable
 private fun SynthChordStripCanvas(
     pattern: SynthPattern,
+    startStep: Int,
+    stepCount: Int,
     romanDegrees: List<String>,
     currentStep: Int,
     isPlaying: Boolean,
@@ -632,6 +731,8 @@ private fun SynthChordStripCanvas(
     val textMeasurer = rememberTextMeasurer()
     val frameTick = remember { mutableLongStateOf(0L) }
     val currentOnTap by rememberUpdatedState(onTapStep)
+    val currentStartStep by rememberUpdatedState(startStep)
+    val currentStepCount by rememberUpdatedState(stepCount)
 
     LaunchedEffect(isPlaying, exactStepProvider) {
         if (!isPlaying || exactStepProvider == null) return@LaunchedEffect
@@ -643,19 +744,23 @@ private fun SynthChordStripCanvas(
     val labelStyle = remember(tokens.background) {
         TextStyle(color = tokens.background, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
+    val stepNumStyle = remember(tokens.textMuted) {
+        TextStyle(color = tokens.textMuted, fontSize = 8.sp, fontWeight = FontWeight.Medium)
+    }
 
     Canvas(
         modifier = modifier
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    val col = ((offset.x / size.width.coerceAtLeast(1)) * 16).toInt().coerceIn(0, 15)
-                    currentOnTap(col)
+                    val cols = currentStepCount.coerceIn(1, 16)
+                    val col = ((offset.x / size.width.coerceAtLeast(1)) * cols).toInt().coerceIn(0, cols - 1)
+                    currentOnTap(currentStartStep + col)
                 }
             }
             .testTag("synth_chord_strip_canvas"),
     ) {
         val _tick = frameTick.longValue
-        val cols = 16
+        val cols = stepCount.coerceIn(1, 16)
         val gap = 2.dp.toPx()
         val cellW = (size.width - gap * (cols - 1)) / cols
         val radius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
@@ -668,8 +773,9 @@ private fun SynthChordStripCanvas(
             -1
         }
 
-        for (s in 0 until cols) {
-            val x = s * (cellW + gap)
+        for (c in 0 until cols) {
+            val s = startStep + c
+            val x = c * (cellW + gap)
             val st = pattern.stepAt(s)
             val isCur = liveStep == s
             val bg = when {
@@ -698,6 +804,15 @@ private fun SynthChordStripCanvas(
                     topLeft = Offset(
                         x + (cellW - layout.size.width) * 0.5f,
                         (size.height - layout.size.height) * 0.5f,
+                    ),
+                )
+            } else if (s % 4 == 0) {
+                val numLayout = textMeasurer.measure("${s + 1}", style = stepNumStyle)
+                drawText(
+                    textLayoutResult = numLayout,
+                    topLeft = Offset(
+                        x + (cellW - numLayout.size.width) * 0.5f,
+                        (size.height - numLayout.size.height) * 0.5f,
                     ),
                 )
             }

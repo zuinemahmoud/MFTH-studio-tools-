@@ -89,6 +89,64 @@ class RoomSampleLibrary(
         entity.toDomain()
     }
 
+    override suspend fun saveSamplesBatch(entries: List<SampleSeedEntry>): List<SampleItem> =
+        withContext(Dispatchers.IO) {
+            if (entries.isEmpty()) return@withContext emptyList()
+            val sampleEntities = ArrayList<SampleEntity>(entries.size)
+            val creditEntities = ArrayList<CreditEntity>(entries.size)
+            val baseNow = System.currentTimeMillis()
+            entries.forEachIndexed { idx, entry ->
+                val safePcm = AudioSampleProcessor.clampDuration(entry.pcm, entry.sampleRate)
+                if (safePcm.isEmpty()) return@forEachIndexed
+                val id = UUID.randomUUID().toString()
+                val safeName = AudioSampleProcessor.sanitizeFileName(entry.name)
+                val outFile = File(samplesDir, "${safeName}_${id.take(8)}.wav")
+                val wavBytes = AudioSampleProcessor.encodeWav16(safePcm, entry.sampleRate)
+                outFile.writeBytes(wavBytes)
+
+                val durationMs = ((safePcm.size.toDouble() / entry.sampleRate) * 1000.0).toLong().coerceAtLeast(1L)
+                val peakDb = AudioSampleProcessor.computePeakDb(safePcm)
+                val created = baseNow + idx
+                val entity = SampleEntity(
+                    id = id,
+                    name = entry.name.trim().ifBlank { safeName }.take(80),
+                    categoryId = entry.category.id,
+                    filePath = outFile.absolutePath,
+                    durationMs = durationMs,
+                    sampleRate = entry.sampleRate,
+                    peakDb = peakDb,
+                    bpm = entry.bpm,
+                    musicalKey = entry.musicalKey,
+                    tags = entry.tags.trim().take(120),
+                    isFavorite = false,
+                    sourceId = entry.source.id,
+                    licenseId = entry.license.id,
+                    author = entry.author.trim().take(80),
+                    sourceUrl = entry.sourceUrl.trim().take(300),
+                    createdAtMs = created,
+                )
+                sampleEntities.add(entity)
+                if (entry.source == SampleSource.ONLINE_DOWNLOAD ||
+                    entry.author.isNotBlank() ||
+                    entry.license != SampleLicense.USER_OWNED
+                ) {
+                    creditEntities.add(
+                        CreditEntity(
+                            id = UUID.randomUUID().toString(),
+                            sampleId = id,
+                            title = entity.name,
+                            author = entity.author,
+                            licenseId = entry.license.id,
+                            sourceUrl = entity.sourceUrl,
+                            createdAtMs = created,
+                        ),
+                    )
+                }
+            }
+            dao.upsertSampleBatch(sampleEntities, creditEntities)
+            sampleEntities.map { it.toDomain() }
+        }
+
     override suspend fun loadSamplePcm(item: SampleItem, targetSampleRate: Int): FloatArray = withContext(Dispatchers.IO) {
         val file = File(item.filePath)
         // Garde sécurité : garantit que le fichier est bien dans filesDir/samples

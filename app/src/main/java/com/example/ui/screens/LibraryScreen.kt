@@ -125,6 +125,8 @@ fun LibraryScreen(
     onRequestWaveform: (SampleItem) -> Unit = {},
     onUpdateMetadata: (SampleItem, String, SampleCategory, List<String>) -> Unit = { _, _, _, _ -> },
     onPreviewTrimmed: (SampleItem, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
+    selectedPadIndex: Int = 0,
+    onAutoPopulatePads: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -249,6 +251,22 @@ fun LibraryScreen(
                 Spacer(Modifier.width(6.dp))
                 Text("Crédits (${credits.size})")
             }
+
+            if (samples.isNotEmpty()) {
+                Button(
+                    onClick = onAutoPopulatePads,
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.accentSecondary.copy(alpha = 0.22f),
+                        contentColor = tokens.accentSecondary,
+                    ),
+                    modifier = Modifier.testTag("library_autokit_button"),
+                ) {
+                    Icon(Icons.Filled.LibraryMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Auto-Kit 16 Pads")
+                }
+            }
         }
 
         if (isBusy) {
@@ -353,11 +371,13 @@ fun LibraryScreen(
                 items(filtered, key = { it.id }) { item ->
                     SampleCard(
                         item = item,
+                        selectedPadIndex = selectedPadIndex,
                         waveformPreview = waveformPreviews[item.id],
                         onRequestWaveform = { onRequestWaveform(item) },
                         onPreview = { onPreviewSample(item) },
                         onFavorite = { onToggleFavorite(item.id) },
                         onAssign = { assignTargetSample = item },
+                        onQuickAssignActivePad = { onAssignToPad(item, selectedPadIndex) },
                         onEdit = { editTargetSample = item },
                         onDelete = { deleteTargetSample = item },
                     )
@@ -474,11 +494,13 @@ fun LibraryScreen(
 @Composable
 private fun SampleCard(
     item: SampleItem,
+    selectedPadIndex: Int,
     waveformPreview: List<Float>?,
     onRequestWaveform: () -> Unit,
     onPreview: () -> Unit,
     onFavorite: () -> Unit,
     onAssign: () -> Unit,
+    onQuickAssignActivePad: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -582,16 +604,24 @@ private fun SampleCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Button(
-                    onClick = onAssign,
+                    onClick = onQuickAssignActivePad,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = tokens.accentPrimary.copy(alpha = 0.2f),
+                        containerColor = tokens.accentPrimary.copy(alpha = 0.22f),
                         contentColor = tokens.accentPrimary,
                     ),
                     modifier = Modifier
-                        .weight(1.25f)
+                        .weight(1f)
+                        .testTag("sample_quick_pad_${item.id.take(8)}"),
+                ) {
+                    Text("→ P${selectedPadIndex + 1}", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onAssign,
+                    modifier = Modifier
+                        .weight(1.1f)
                         .testTag("sample_add_rack_${item.id.take(8)}"),
                 ) {
-                    Text("Ajouter au Rack", maxLines = 1)
+                    Text("Choisir Pad", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onEdit,
@@ -599,7 +629,7 @@ private fun SampleCard(
                 ) {
                     Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Éditer / Slice", maxLines = 1)
+                    Text("Éditer", maxLines = 1)
                 }
                 IconButton(onClick = onDelete) {
                     Icon(Icons.Filled.Delete, contentDescription = "Supprimer", tint = tokens.accentDanger)

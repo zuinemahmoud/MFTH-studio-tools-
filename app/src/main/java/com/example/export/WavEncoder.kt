@@ -109,8 +109,9 @@ object WavEncoder {
         // Pré-calcule la durée totale (avec 0.5 s de queue de réverb/release)
         val tailFrames = (sampleRate * 0.5).toLong()
         var seqFrames = 0L
-        sequence.forEach { pat ->
-            val spb = if (pat.timeSignature.triplets) 3 else 4
+        sequence.forEach { block ->
+            val pat = block.pattern
+            val spb = pat.timeSignature.stepsPerBeat.coerceAtLeast(1)
             val spStep = SequencerMath.samplesPerStepDouble(sampleRate, project.bpm, spb)
             seqFrames += (pat.safeLength * spStep).toLong()
         }
@@ -140,9 +141,10 @@ object WavEncoder {
             byteBuf.clear()
             val framesThisChunk = minOf(chunkFrames.toLong(), totalFrames - writtenFrames).toInt()
             for (f in 0 until framesThisChunk) {
-                if (patIdx < sequence.size) {
-                    val pat = sequence[patIdx]
-                    val spb = if (pat.timeSignature.triplets) 3 else 4
+                val activeBlock = if (patIdx < sequence.size) sequence[patIdx] else null
+                if (activeBlock != null) {
+                    val pat = activeBlock.pattern
+                    val spb = pat.timeSignature.stepsPerBeat.coerceAtLeast(1)
                     val spStep = SequencerMath.samplesPerStepDouble(sampleRate, project.bpm, spb)
                     val swingRatio = (project.swingPercent - 50) / 100.0
                     val effectiveStepLen = if (stepInPat % 2 == 1) {
@@ -152,8 +154,9 @@ object WavEncoder {
                     }.coerceAtLeast(64.0)
 
                     if (sampleInStep == 0.0) {
-                        // Déclenche les pads actifs
-                        for (t in 0 until minOf(pat.tracks.size, kitBuffers.size)) {
+                        // Déclenche les pads actifs (sauf si piste batterie coupée dans cette section)
+                        if (!activeBlock.muteDrums) {
+                            for (t in 0 until minOf(pat.tracks.size, kitBuffers.size)) {
                             val trk = pat.tracks[t]
                             val padStepIdx = stepInPat % trk.safeLength
                             val st = trk.stepAt(padStepIdx)
@@ -188,28 +191,33 @@ object WavEncoder {
                                     if (activeVoices.size > 48) activeVoices.removeAt(0)
                                 }
                             }
+                            }
                         }
                         // Basse
-                        val bStepIdx = stepInPat % project.bassPattern.safeLength
-                        val bs = project.bassPattern.stepAt(bStepIdx)
-                        if (bs.active) {
-                            val gateS = (bs.gateSteps * spStep).toLong().coerceAtLeast(120L)
-                            bassDsp.noteOn(bs.midiNote, bs.centsOffset, bs.velocity, bs.accent, bs.slide, gateS)
+                        if (!activeBlock.muteBass) {
+                            val bStepIdx = stepInPat % project.bassPattern.safeLength
+                            val bs = project.bassPattern.stepAt(bStepIdx)
+                            if (bs.active) {
+                                val gateS = (bs.gateSteps * spStep).toLong().coerceAtLeast(120L)
+                                bassDsp.noteOn(bs.midiNote, bs.centsOffset, bs.velocity, bs.accent, bs.slide, gateS)
+                            }
                         }
                         // Synthé
-                        val yStepIdx = stepInPat % project.synthPattern.safeLength
-                        val ys = project.synthPattern.stepAt(yStepIdx)
-                        if (ys.active) {
-                            val gateS = (ys.gateSteps * spStep).toLong().coerceAtLeast(120L)
-                            val sp = project.synthParams
-                            if (ys.isChord) {
-                                MusicTheory.buildChord(sp.rootNote, sp.scale, 3, ys.chordDegree, false)
-                                    .forEach { (midi, cents) ->
-                                        synthDsp.noteOn(midi, cents, ys.velocity * 0.72f, gateS)
-                                    }
-                            } else {
-                                val (midi, cents) = MusicTheory.scaleDegreeToMidiCents(sp.rootNote, sp.scale, 4, ys.chordDegree)
-                                synthDsp.noteOn(midi, cents, ys.velocity, gateS)
+                        if (!activeBlock.muteSynth) {
+                            val yStepIdx = stepInPat % project.synthPattern.safeLength
+                            val ys = project.synthPattern.stepAt(yStepIdx)
+                            if (ys.active) {
+                                val gateS = (ys.gateSteps * spStep).toLong().coerceAtLeast(120L)
+                                val sp = project.synthParams
+                                if (ys.isChord) {
+                                    MusicTheory.buildChord(sp.rootNote, sp.scale, 3, ys.chordDegree, false)
+                                        .forEach { (midi, cents) ->
+                                            synthDsp.noteOn(midi, cents, ys.velocity * 0.72f, gateS)
+                                        }
+                                } else {
+                                    val (midi, cents) = MusicTheory.scaleDegreeToMidiCents(sp.rootNote, sp.scale, 4, ys.chordDegree)
+                                    synthDsp.noteOn(midi, cents, ys.velocity, gateS)
+                                }
                             }
                         }
                     }
@@ -376,21 +384,37 @@ object WavEncoder {
         return totalUncompressed to durationSec
     }
 
+    private data class RenderedSectionBlock(
+        val pattern: PatternData,
+        val muteDrums: Boolean = false,
+        val muteBass: Boolean = false,
+        val muteSynth: Boolean = false,
+    )
+
     private fun buildPatternSequence(
         project: ProjectState,
         scope: ExportScope,
         repeatCount: Int,
-    ): List<PatternData> {
+    ): List<RenderedSectionBlock> {
         if (scope == ExportScope.FULL_SONG && project.songChain.isNotEmpty()) {
-            val out = mutableListOf<PatternData>()
+            val out = mutableListOf<RenderedSectionBlock>()
             project.songChain.sortedBy { it.orderIndex }.forEach { entry ->
                 val pat = project.patterns.firstOrNull { it.id == entry.patternId } ?: return@forEach
-                repeat(entry.repeats.coerceIn(1, 8)) { out.add(pat) }
+                repeat(entry.repeats.coerceIn(1, 8)) {
+                    out.add(
+                        RenderedSectionBlock(
+                            pattern = pat,
+                            muteDrums = entry.muteDrums,
+                            muteBass = entry.muteBass,
+                            muteSynth = entry.muteSynth,
+                        ),
+                    )
+                }
             }
             if (out.isNotEmpty()) return out
         }
         val active = project.activePattern ?: project.patterns.firstOrNull() ?: return emptyList()
-        return List(repeatCount) { active }
+        return List(repeatCount) { RenderedSectionBlock(pattern = active) }
     }
 
     private fun writeWavHeader(

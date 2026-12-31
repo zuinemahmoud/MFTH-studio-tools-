@@ -101,6 +101,9 @@ interface PulseForgeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSample(sample: SampleEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSamples(samples: List<SampleEntity>)
+
     @Query("UPDATE samples SET isFavorite = NOT isFavorite WHERE id = :sampleId")
     suspend fun toggleSampleFavorite(sampleId: String)
 
@@ -109,4 +112,13 @@ interface PulseForgeDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCredit(credit: CreditEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCredits(credits: List<CreditEntity>)
+
+    @Transaction
+    suspend fun upsertSampleBatch(samples: List<SampleEntity>, credits: List<CreditEntity>) {
+        if (samples.isNotEmpty()) upsertSamples(samples)
+        if (credits.isNotEmpty()) upsertCredits(credits)
+    }
 }

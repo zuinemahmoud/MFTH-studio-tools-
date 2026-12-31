@@ -57,9 +57,12 @@ object MidiFileCodec {
     fun encodeProject(project: ProjectState): ByteArray {
         val pat = project.activePattern ?: return ByteArray(0)
         val ticksPerStep = (PPQ * 4) / (pat.timeSignature.denominator.coerceAtLeast(1) * 4 / 4).coerceAtLeast(1)
-        val spb = if (pat.timeSignature.triplets) 3 else 4
+        val spb = pat.timeSignature.stepsPerBeat.coerceAtLeast(1)
         val stepTicks = (PPQ / spb).toLong().coerceAtLeast(30L)
-        val patternTicks = (pat.safeLength * stepTicks).coerceAtLeast(stepTicks)
+        val bp = project.bassPattern
+        val yp = project.synthPattern
+        val exportSteps = maxOf(pat.safeLength, bp.safeLength, yp.safeLength)
+        val patternTicks = (exportSteps * stepTicks).coerceAtLeast(stepTicks)
 
         // Piste 0 : Tempo + Signature
         val metaEvents = mutableListOf<MidiEvt>()
@@ -99,8 +102,9 @@ object MidiFileCodec {
         for (padIdx in 0 until minOf(pat.tracks.size, GM_DRUM_MAP.size)) {
             val trk = pat.tracks[padIdx]
             val gmNote = GM_DRUM_MAP[padIdx]
-            for (stepIdx in 0 until trk.safeLength) {
-                val st = trk.stepAt(stepIdx)
+            val trkLen = trk.safeLength
+            for (stepIdx in 0 until exportSteps) {
+                val st = trk.stepAt(stepIdx % trkLen)
                 if (!st.active) continue
                 val startTick = stepIdx * stepTicks
                 val endTick = startTick + (stepTicks * 0.45).toLong().coerceAtLeast(10L)
@@ -112,9 +116,9 @@ object MidiFileCodec {
 
         // Piste 2 : Basse (canal 0 = canal 1)
         val bassEvents = mutableListOf<MidiEvt>()
-        val bp = project.bassPattern
-        for (s in 0 until bp.safeLength) {
-            val st = bp.stepAt(s)
+        val bassLen = bp.safeLength
+        for (s in 0 until exportSteps) {
+            val st = bp.stepAt(s % bassLen)
             if (!st.active) continue
             val note = st.midiNote.coerceIn(0, 127)
             val startTick = s * stepTicks
@@ -127,10 +131,10 @@ object MidiFileCodec {
 
         // Piste 3 : Synthé (canal 1 = canal 2)
         val synthEvents = mutableListOf<MidiEvt>()
-        val yp = project.synthPattern
         val sp = project.synthParams
-        for (s in 0 until yp.safeLength) {
-            val st = yp.stepAt(s)
+        val synthLen = yp.safeLength
+        for (s in 0 until exportSteps) {
+            val st = yp.stepAt(s % synthLen)
             if (!st.active) continue
             val startTick = s * stepTicks
             val dur = (st.gateSteps * stepTicks).toLong().coerceAtLeast(20L)

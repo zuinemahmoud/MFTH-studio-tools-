@@ -20,7 +20,13 @@ enum class DrumKitType(
     LOFI("lofi", R.string.kit_lofi),
     TRAP("trap", R.string.kit_trap),
     TECHNO("techno", R.string.kit_techno),
-    MOROCCAN("moroccan", R.string.kit_moroccan, isApproximation = true);
+    MOROCCAN("moroccan", R.string.kit_moroccan, isApproximation = true),
+    AMAPIANO("amapiano", R.string.kit_amapiano),
+    DRILL("drill", R.string.kit_drill),
+    PHONK("phonk", R.string.kit_phonk),
+    SYNTHWAVE("synthwave", R.string.kit_synthwave),
+    DNB("dnb", R.string.kit_dnb),
+    REGGAETON("reggaeton", R.string.kit_reggaeton);
 
     companion object {
         fun fromId(id: String): DrumKitType = entries.firstOrNull { it.id == id } ?: TR_808
@@ -102,6 +108,9 @@ data class TimeSignature(
             TimeSignature(3, 4, false),
             TimeSignature(6, 8, false),
             TimeSignature(12, 8, false),
+            TimeSignature(5, 4, false),
+            TimeSignature(7, 8, false),
+            TimeSignature(9, 8, false),
             TimeSignature(4, 4, true),
         )
     }
@@ -146,9 +155,13 @@ data class PadTrimPreset(
 val padTrimPresets: List<PadTrimPreset> = listOf(
     PadTrimPreset(id = "full", label = "Complet", start = 0f, end = 1f),
     PadTrimPreset(id = "attack", label = "Attaque", start = 0f, end = 0.45f),
+    PadTrimPreset(id = "transient", label = "Transitoire", start = 0f, end = 0.15f),
     PadTrimPreset(id = "body", label = "Corps", start = 0.12f, end = 0.75f),
+    PadTrimPreset(id = "chop", label = "Chop Court", start = 0.05f, end = 0.35f),
     PadTrimPreset(id = "tail", label = "Queue", start = 0.35f, end = 1f),
+    PadTrimPreset(id = "swell", label = "Swell", start = 0.45f, end = 1f),
     PadTrimPreset(id = "tight", label = "Fin serré", start = 0f, end = 0.25f),
+    PadTrimPreset(id = "snap", label = "Snap Click", start = 0f, end = 0.08f),
 )
 
 data class StepData(
@@ -189,6 +202,9 @@ data class SongEntry(
     val patternId: String,
     val orderIndex: Int,
     val repeats: Int = 1,
+    val muteDrums: Boolean = false,
+    val muteBass: Boolean = false,
+    val muteSynth: Boolean = false,
 )
 
 data class ProjectState(
@@ -248,6 +264,114 @@ fun padSpecsForKit(kit: DrumKitType): List<PadLabelSpec> = when (kit) {
         PadLabelSpec("Cymbale Douce", "CYM", 900f, 0, 0.55f, 0.30f, 0.25f),
         PadLabelSpec("Pulse Bas", "PLS", 400f, 0, 0.72f, -0.10f, 0.15f),
         PadLabelSpec("Accent Métal", "ACT", 240f, 0, 0.70f, 0.12f, 0.20f),
+    )
+    DrumKitType.AMAPIANO -> listOf(
+        PadLabelSpec("Kick Afro", "KCK", 420f, 0, 0.94f, 0f, 0f),
+        PadLabelSpec("Rim Snare", "RIM", 180f, 0, 0.84f, 0f, 0.08f),
+        PadLabelSpec("Clap Wood", "CLP", 240f, 0, 0.78f, 0.05f, 0.12f),
+        PadLabelSpec("Click Rim", "CLK", 110f, 0, 0.74f, -0.15f, 0.06f),
+        PadLabelSpec("Hat Doux", "CH", 95f, 1, 0.65f, 0.18f, 0.04f),
+        PadLabelSpec("Hat Ouvert", "OH", 380f, 1, 0.62f, 0.22f, 0.10f),
+        PadLabelSpec("Conga Grave", "CNL", 450f, 0, 0.80f, -0.25f, 0.08f),
+        PadLabelSpec("Conga Aiguë", "CNH", 320f, 0, 0.76f, 0.25f, 0.08f),
+        PadLabelSpec("Log Drum G", "LOG", 750f, 2, 0.95f, 0f, 0f),
+        PadLabelSpec("Shekere", "SHK", 210f, 0, 0.68f, -0.22f, 0.10f),
+        PadLabelSpec("Agogo Bell", "AGO", 240f, 0, 0.70f, 0.20f, 0.12f),
+        PadLabelSpec("Bongo Slap", "BGO", 170f, 0, 0.72f, 0.14f, 0.08f),
+        PadLabelSpec("Shaker Swung", "SHS", 180f, 0, 0.62f, -0.28f, 0.06f),
+        PadLabelSpec("Splash Doux", "SPL", 750f, 0, 0.52f, 0.28f, 0.22f),
+        PadLabelSpec("Whistle Afro", "WHS", 320f, 0, 0.68f, -0.12f, 0.18f),
+        PadLabelSpec("Sub Drop", "DRP", 620f, 0, 0.74f, 0.10f, 0.14f),
+    )
+    DrumKitType.DRILL -> listOf(
+        PadLabelSpec("Kick Punch", "KCK", 340f, 0, 0.95f, 0f, 0f),
+        PadLabelSpec("Drill Snare", "SNR", 240f, 0, 0.90f, 0f, 0.08f),
+        PadLabelSpec("Grime Clap", "CLP", 220f, 0, 0.82f, 0.05f, 0.10f),
+        PadLabelSpec("Counter Rim", "RIM", 110f, 0, 0.76f, -0.15f, 0.06f),
+        PadLabelSpec("Hat Tick 1", "CH1", 70f, 1, 0.72f, 0.18f, 0.04f),
+        PadLabelSpec("Hat Tick 2", "CH2", 55f, 1, 0.70f, 0.24f, 0.04f),
+        PadLabelSpec("Open Hat", "OH", 320f, 1, 0.64f, 0.22f, 0.10f),
+        PadLabelSpec("Tom Punch", "TOM", 280f, 0, 0.78f, -0.20f, 0.08f),
+        PadLabelSpec("808 Glide D", "808", 980f, 2, 0.94f, 0f, 0f),
+        PadLabelSpec("Metal Perc", "MET", 180f, 0, 0.72f, -0.22f, 0.12f),
+        PadLabelSpec("Wood Click", "WOD", 120f, 0, 0.70f, 0.20f, 0.08f),
+        PadLabelSpec("Dark Cowbell", "CWB", 220f, 0, 0.68f, 0.12f, 0.10f),
+        PadLabelSpec("Shaker Sombre", "SHK", 150f, 0, 0.58f, -0.26f, 0.06f),
+        PadLabelSpec("Crash Dark", "CRS", 850f, 0, 0.55f, 0.28f, 0.24f),
+        PadLabelSpec("Siren FX", "SIR", 580f, 0, 0.72f, -0.10f, 0.25f),
+        PadLabelSpec("Sub Hit", "SUB", 440f, 0, 0.76f, 0.12f, 0.16f),
+    )
+    DrumKitType.PHONK -> listOf(
+        PadLabelSpec("Kick Fat Phonk", "KCK", 420f, 0, 0.96f, 0f, 0f),
+        PadLabelSpec("Memphis Snare", "SNR", 280f, 0, 0.92f, 0f, 0.10f),
+        PadLabelSpec("Tape Clap", "CLP", 260f, 0, 0.84f, 0.05f, 0.12f),
+        PadLabelSpec("Rim Dirty", "RIM", 130f, 0, 0.76f, -0.15f, 0.08f),
+        PadLabelSpec("Hat Sizzle", "CH", 85f, 1, 0.72f, 0.18f, 0.04f),
+        PadLabelSpec("Open Hat Sizzle", "OH", 360f, 1, 0.66f, 0.22f, 0.10f),
+        PadLabelSpec("Cowbell High", "CB1", 320f, 0, 0.78f, -0.15f, 0.14f),
+        PadLabelSpec("Cowbell Mid", "CB2", 340f, 0, 0.78f, 0.15f, 0.14f),
+        PadLabelSpec("808 Disto Raw", "808", 920f, 2, 0.96f, 0f, 0f),
+        PadLabelSpec("Cowbell Low", "CB3", 380f, 0, 0.78f, 0f, 0.14f),
+        PadLabelSpec("Crunch Perc", "CRN", 160f, 0, 0.74f, -0.22f, 0.10f),
+        PadLabelSpec("Vinyl Shaker", "SHK", 190f, 0, 0.60f, 0.20f, 0.08f),
+        PadLabelSpec("Crash Tape", "CRS", 950f, 0, 0.56f, 0.28f, 0.25f),
+        PadLabelSpec("Laser Retro", "LZR", 240f, 0, 0.70f, -0.12f, 0.20f),
+        PadLabelSpec("Tape Stop Hit", "STP", 480f, 0, 0.72f, 0.12f, 0.16f),
+        PadLabelSpec("Horror Stab", "HRR", 380f, 0, 0.74f, 0f, 0.22f),
+    )
+    DrumKitType.SYNTHWAVE -> listOf(
+        PadLabelSpec("Kick 80s Gate", "KCK", 460f, 0, 0.94f, 0f, 0f),
+        PadLabelSpec("Snare Reverb", "SNR", 420f, 0, 0.90f, 0f, 0.16f),
+        PadLabelSpec("Clap Analog", "CLP", 260f, 0, 0.82f, 0.05f, 0.14f),
+        PadLabelSpec("Linn Rim", "RIM", 110f, 0, 0.75f, -0.15f, 0.06f),
+        PadLabelSpec("Hat 80s", "CH", 110f, 1, 0.68f, 0.18f, 0.04f),
+        PadLabelSpec("Open Hat 80s", "OH", 440f, 1, 0.65f, 0.22f, 0.12f),
+        PadLabelSpec("Disco Tom H", "TMH", 380f, 0, 0.82f, 0.25f, 0.14f),
+        PadLabelSpec("Disco Tom L", "TML", 460f, 0, 0.84f, -0.25f, 0.14f),
+        PadLabelSpec("80s Punch Bass", "SUB", 780f, 2, 0.90f, 0f, 0f),
+        PadLabelSpec("Synth Cowbell", "CWB", 260f, 0, 0.70f, 0.12f, 0.10f),
+        PadLabelSpec("Tambourine 80s", "TMB", 220f, 0, 0.66f, -0.22f, 0.12f),
+        PadLabelSpec("Synth Zap", "ZAP", 240f, 0, 0.70f, 0.15f, 0.18f),
+        PadLabelSpec("Shaker 80s", "SHK", 160f, 0, 0.58f, -0.28f, 0.08f),
+        PadLabelSpec("Crash Large", "CRS", 1200f, 0, 0.58f, 0.28f, 0.26f),
+        PadLabelSpec("Retro Riser", "RSR", 620f, 0, 0.70f, -0.12f, 0.24f),
+        PadLabelSpec("Laser 80s", "LZR", 260f, 0, 0.70f, 0.12f, 0.18f),
+    )
+    DrumKitType.DNB -> listOf(
+        PadLabelSpec("Kick DnB Punch", "KCK", 310f, 0, 0.95f, 0f, 0f),
+        PadLabelSpec("Snare Crack", "SNR", 220f, 0, 0.92f, 0f, 0.10f),
+        PadLabelSpec("Amen Ghost Snr", "GHT", 140f, 0, 0.80f, 0.05f, 0.06f),
+        PadLabelSpec("Tight Rim", "RIM", 95f, 0, 0.74f, -0.15f, 0.06f),
+        PadLabelSpec("Amen Hat Fermé", "CH", 80f, 1, 0.70f, 0.18f, 0.04f),
+        PadLabelSpec("Amen Hat Ouv.", "OH", 300f, 1, 0.65f, 0.22f, 0.10f),
+        PadLabelSpec("Amen Ride", "RID", 520f, 0, 0.62f, 0.28f, 0.14f),
+        PadLabelSpec("Fast Shaker", "SHK", 130f, 0, 0.60f, -0.25f, 0.06f),
+        PadLabelSpec("Sub 808 174", "SUB", 950f, 2, 0.94f, 0f, 0f),
+        PadLabelSpec("Metal Hit", "MET", 180f, 0, 0.72f, -0.20f, 0.12f),
+        PadLabelSpec("Fast Conga", "CNG", 220f, 0, 0.74f, 0.20f, 0.08f),
+        PadLabelSpec("Wood Block", "WOD", 110f, 0, 0.70f, -0.12f, 0.08f),
+        PadLabelSpec("Fast Tamb.", "TMB", 160f, 0, 0.64f, 0.18f, 0.10f),
+        PadLabelSpec("Crash DnB", "CRS", 900f, 0, 0.55f, 0.28f, 0.22f),
+        PadLabelSpec("Sweep Up", "SWP", 480f, 0, 0.68f, -0.12f, 0.20f),
+        PadLabelSpec("Laser Fast", "LZR", 200f, 0, 0.70f, 0.12f, 0.16f),
+    )
+    DrumKitType.REGGAETON -> listOf(
+        PadLabelSpec("Kick Dembow", "KCK", 390f, 0, 0.96f, 0f, 0f),
+        PadLabelSpec("Snare Dembow", "SNR", 260f, 0, 0.92f, 0f, 0.10f),
+        PadLabelSpec("Latin Clap", "CLP", 240f, 0, 0.82f, 0.05f, 0.12f),
+        PadLabelSpec("Timbal Tek", "TEK", 160f, 0, 0.84f, 0.15f, 0.10f),
+        PadLabelSpec("Timbal Doum", "DUM", 320f, 0, 0.85f, -0.15f, 0.10f),
+        PadLabelSpec("Güira Scrape", "GRA", 180f, 1, 0.70f, 0.22f, 0.08f),
+        PadLabelSpec("Güira Hit", "GRH", 90f, 1, 0.72f, 0.22f, 0.08f),
+        PadLabelSpec("Bongo High", "BGO", 170f, 0, 0.74f, -0.22f, 0.08f),
+        PadLabelSpec("Sub Dembow", "SUB", 820f, 2, 0.92f, 0f, 0f),
+        PadLabelSpec("Conga Slap", "CNG", 260f, 0, 0.78f, 0.20f, 0.10f),
+        PadLabelSpec("Clave Latin", "CLV", 110f, 0, 0.74f, -0.12f, 0.06f),
+        PadLabelSpec("Cencerro Cowbell", "CEN", 280f, 0, 0.72f, 0.14f, 0.12f),
+        PadLabelSpec("Maracas", "MRC", 150f, 0, 0.60f, -0.28f, 0.06f),
+        PadLabelSpec("Crash Latin", "CRS", 850f, 0, 0.54f, 0.28f, 0.22f),
+        PadLabelSpec("Airhorn FX", "HRO", 420f, 0, 0.72f, -0.10f, 0.22f),
+        PadLabelSpec("Sub Drop", "DRP", 580f, 0, 0.74f, 0.10f, 0.14f),
     )
     else -> listOf(
         PadLabelSpec("Kick", "KCK", 520f, 0, 0.94f, 0f, 0f),

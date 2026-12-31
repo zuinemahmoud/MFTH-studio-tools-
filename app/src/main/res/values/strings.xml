@@ -1,17 +1,22 @@
 <resources>
     <string name="app_name">PulseForge</string>
 
-    <!-- Navigation -->
+    <!-- Navigation Hubs & Sub-tabs -->
+    <string name="hub_play">Jouer</string>
+    <string name="hub_sequence">Séq.</string>
+    <string name="hub_synths">Synths</string>
+    <string name="hub_mix">Mix</string>
+    <string name="hub_studio">Outils</string>
     <string name="nav_pads">Pads</string>
     <string name="nav_create">Créer</string>
-    <string name="nav_sequencer">Séq.</string>
+    <string name="nav_sequencer">Batterie</string>
     <string name="nav_bass">Basse</string>
     <string name="nav_synth">Synthé</string>
     <string name="nav_mixer_fx">Mix/FX</string>
     <string name="nav_live">Live</string>
     <string name="nav_library">Samples</string>
     <string name="nav_ai">IA</string>
-    <string name="nav_patterns">Projets</string>
+    <string name="nav_patterns">Arrangeur</string>
     <string name="nav_export">Export</string>
     <string name="nav_diagnostic">Diag</string>
 
@@ -164,6 +169,12 @@
     <string name="kit_trap">Trap</string>
     <string name="kit_techno">Techno</string>
     <string name="kit_moroccan">Maroc Synth</string>
+    <string name="kit_amapiano">Amapiano Afro</string>
+    <string name="kit_drill">UK Drill</string>
+    <string name="kit_phonk">Phonk Drift</string>
+    <string name="kit_synthwave">Synthwave 80s</string>
+    <string name="kit_dnb">Drum &amp; Bass</string>
+    <string name="kit_reggaeton">Reggaeton Dembow</string>
     <string name="kit_moroccan_note">Approximations synthétiques : bendir, darbouka (doum/tek), qraqeb, taarija.</string>
 
     <!-- Diagnostic & Réglages Phase 1 -->

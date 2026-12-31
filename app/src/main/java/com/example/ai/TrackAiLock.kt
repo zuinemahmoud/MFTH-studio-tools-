@@ -66,5 +66,6 @@ fun AiAction.targetTrackLock(): TrackAiLock? = when (this) {
     is AiAction.SetSwing,
     is AiAction.SetScale,
     is AiAction.SetTargetDuration,
+    is AiAction.SetPatternLength,
     is AiAction.TriggerLiveMacro -> null
 }

@@ -30,6 +30,14 @@ import com.example.sequencer.ProjectState
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class SongSectionMuteState(
+    val entryId: String = "",
+    val orderIndex: Int = 0,
+    val muteDrums: Boolean = false,
+    val muteBass: Boolean = false,
+    val muteSynth: Boolean = false,
+)
+
 data class StudioBundle(
     val bassParams: BassParams = BassParams(),
     val bassPattern: BassPattern = createStarterBassPattern(),
@@ -41,6 +49,7 @@ data class StudioBundle(
     val automationPoints: List<AutomationPoint> = emptyList(),
     val liveScenes: List<com.example.live.LiveScene> = com.example.live.defaultLiveScenes(),
     val padSampleIds: Map<Int, String> = emptyMap(),
+    val songSectionMutes: List<SongSectionMuteState> = emptyList(),
 )
 
 /**
@@ -141,6 +150,21 @@ object StudioStateCodec {
             }
         }
         root.put("padSamples", padSamplesObj)
+
+        val songMutesArr = JSONArray()
+        project.songChain.sortedBy { it.orderIndex }.forEachIndexed { idx, s ->
+            if (s.muteDrums || s.muteBass || s.muteSynth) {
+                songMutesArr.put(
+                    JSONObject()
+                        .put("id", s.id)
+                        .put("i", idx)
+                        .put("d", s.muteDrums)
+                        .put("b", s.muteBass)
+                        .put("s", s.muteSynth),
+                )
+            }
+        }
+        root.put("songMutes", songMutesArr)
 
         return root.toString()
     }
@@ -255,7 +279,20 @@ object StudioStateCodec {
                 }
             } ?: emptyMap()
 
-            StudioBundle(bassParams, bassPattern, synthParams, synthPattern, mixer, fxRack, macros, autos, scenes, padSamples)
+            val songMutes = root.optJSONArray("songMutes")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    SongSectionMuteState(
+                        entryId = o.optString("id", ""),
+                        orderIndex = o.optInt("i", idx),
+                        muteDrums = o.optBoolean("d", false),
+                        muteBass = o.optBoolean("b", false),
+                        muteSynth = o.optBoolean("s", false),
+                    )
+                }
+            }.orEmpty()
+
+            StudioBundle(bassParams, bassPattern, synthParams, synthPattern, mixer, fxRack, macros, autos, scenes, padSamples, songMutes)
         } catch (err: Exception) {
             AppErrorLog.warn("StudioStateCodec", "État studio corrompu ou illisible, repli par défaut", err.message.orEmpty())
             StudioBundle()

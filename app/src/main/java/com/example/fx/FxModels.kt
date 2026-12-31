@@ -233,8 +233,11 @@ data class SidechainQuickPreset(
 
 val sidechainQuickPresets: List<SidechainQuickPreset> = listOf(
     SidechainQuickPreset(id = "off", label = "Off", bypass = true, mix = 0f, depth = 0f, release = 0.35f),
+    SidechainQuickPreset(id = "subtle", label = "Subtil", bypass = false, mix = 0.22f, depth = 0.25f, release = 0.20f),
     SidechainQuickPreset(id = "soft", label = "Doux", bypass = false, mix = 0.38f, depth = 0.38f, release = 0.28f),
-    SidechainQuickPreset(id = "club", label = "Club", bypass = false, mix = 0.78f, depth = 0.72f, release = 0.50f),
+    SidechainQuickPreset(id = "club", label = "Club 4/4", bypass = false, mix = 0.78f, depth = 0.72f, release = 0.50f),
+    SidechainQuickPreset(id = "french", label = "French Touch", bypass = false, mix = 0.88f, depth = 0.85f, release = 0.62f),
+    SidechainQuickPreset(id = "trap", label = "Trap 808", bypass = false, mix = 0.65f, depth = 0.90f, release = 0.32f),
     SidechainQuickPreset(id = "extreme", label = "Extrême", bypass = false, mix = 1.0f, depth = 0.96f, release = 0.80f),
 )
 

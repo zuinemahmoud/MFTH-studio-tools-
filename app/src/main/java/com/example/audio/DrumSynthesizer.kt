@@ -27,6 +27,12 @@ object DrumSynthesizer {
                 DrumKitType.TRAP -> synthTrap(pad, sr)
                 DrumKitType.TECHNO -> synthTechno(pad, sr)
                 DrumKitType.MOROCCAN -> synthMoroccan(pad, sr)
+                DrumKitType.AMAPIANO -> synthAmapiano(pad, sr)
+                DrumKitType.DRILL -> synthDrill(pad, sr)
+                DrumKitType.PHONK -> synthPhonk(pad, sr)
+                DrumKitType.SYNTHWAVE -> synthSynthwave(pad, sr)
+                DrumKitType.DNB -> synthDnb(pad, sr)
+                DrumKitType.REGGAETON -> synthReggaeton(pad, sr)
             }
             val sized = if (compact && raw.size > maxCompactSamples) raw.copyOf(maxCompactSamples) else raw
             polishBuffer(sized, sr, 0.88f)
@@ -210,6 +216,138 @@ object DrumSynthesizer {
             13 -> crash(sr, 0.95f, 3.0, rng)                // Cymbale douce
             14 -> kick(sr, 0.40f, 150.0, 62.0, 30.0, 9.5, 0.18, 1.3) // Pulse bas
             else -> metallicPerc(sr, 0.25f, 1180.0, 1720.0, 2560.0, 12.0) // Accent métal
+        }
+    }
+
+    private fun synthAmapiano(pad: Int, sr: Int): FloatArray {
+        val rng = Random(1130 + pad)
+        return when (pad) {
+            0 -> kick(sr, 0.42f, 130.0, 48.0, 24.0, 7.5, 0.12, 1.15)
+            1 -> snare(sr, 0.20f, 210.0, 18.0, 0.70, 2600.0, 0.30)
+            2 -> clap(sr, 0.22f, 10.0, 1100.0, rng)
+            3 -> rim(sr, 0.08f, 620.0, 1950.0)
+            4 -> hat(sr, 0.07f, 45.0, 0.82f, rng)
+            5 -> hat(sr, 0.36f, 8.5, 0.78f, rng)
+            6 -> tom(sr, 0.38f, 115.0, 58.0, 8.0)
+            7 -> tom(sr, 0.28f, 195.0, 105.0, 10.0)
+            8 -> sub808(sr, 0.75f, 43.6, 3.2, 1.4)
+            9 -> shaker(sr, 0.16f, 22.0, rng)
+            10 -> cowbell(sr, 0.24f, 680.0, 1020.0, 14.0)
+            11 -> percWood(sr, 0.16f, 480.0, 20.0)
+            12 -> shaker(sr, 0.18f, 18.0, rng)
+            13 -> crash(sr, 0.9f, 3.2, rng)
+            14 -> zap(sr, 0.22f, 1400.0, 180.0, 16.0)
+            else -> fxImpact(sr, 0.5f, 210.0, 52.0, rng)
+        }
+    }
+
+    private fun synthDrill(pad: Int, sr: Int): FloatArray {
+        val rng = Random(1420 + pad)
+        return when (pad) {
+            0 -> kick(sr, 0.35f, 230.0, 48.0, 32.0, 8.5, 0.55, 2.2)
+            1 -> snare(sr, 0.22f, 260.0, 22.0, 0.85, 3400.0, 0.45)
+            2 -> clap(sr, 0.20f, 12.0, 1750.0, rng)
+            3 -> rim(sr, 0.07f, 850.0, 2400.0)
+            4 -> hat(sr, 0.048f, 65.0, 0.95f, rng)
+            5 -> hat(sr, 0.060f, 52.0, 0.92f, rng)
+            6 -> hat(sr, 0.32f, 11.0, 0.85f, rng)
+            7 -> tom(sr, 0.26f, 160.0, 75.0, 9.5)
+            8 -> sub808(sr, 1.4f, 38.0, 1.8, 2.3)
+            9 -> metallicPerc(sr, 0.18f, 540.0, 820.0, 1200.0, 16.0)
+            10 -> percWood(sr, 0.11f, 740.0, 30.0)
+            11 -> cowbell(sr, 0.20f, 440.0, 680.0, 12.0)
+            12 -> shaker(sr, 0.12f, 28.0, rng)
+            13 -> crash(sr, 0.95f, 3.0, rng)
+            14 -> zap(sr, 0.35f, 3600.0, 80.0, 28.0)
+            else -> fxImpact(sr, 0.65f, 160.0, 38.0, rng)
+        }
+    }
+
+    private fun synthPhonk(pad: Int, sr: Int): FloatArray {
+        val rng = Random(1380 + pad)
+        return when (pad) {
+            0 -> kick(sr, 0.45f, 250.0, 44.0, 28.0, 6.8, 0.50, 2.8)
+            1 -> snare(sr, 0.28f, 185.0, 14.0, 0.92, 2800.0, 0.60)
+            2 -> clap(sr, 0.26f, 15.0, 1350.0, rng)
+            3 -> rim(sr, 0.09f, 650.0, 1800.0)
+            4 -> hat(sr, 0.075f, 48.0, 0.92f, rng)
+            5 -> hat(sr, 0.38f, 8.5, 0.88f, rng)
+            6 -> cowbell(sr, 0.32f, 880.0, 1320.0, 8.0)
+            7 -> cowbell(sr, 0.34f, 660.0, 990.0, 8.5)
+            8 -> sub808(sr, 1.1f, 41.2, 2.2, 2.7)
+            9 -> cowbell(sr, 0.38f, 440.0, 660.0, 9.0)
+            10 -> metallicPerc(sr, 0.16f, 320.0, 490.0, 720.0, 18.0)
+            11 -> shaker(sr, 0.16f, 16.0, rng)
+            12 -> crash(sr, 1.1f, 2.8, rng)
+            13 -> zap(sr, 0.22f, 2400.0, 110.0, 18.0)
+            14 -> fxImpact(sr, 0.58f, 240.0, 48.0, rng)
+            else -> sub808(sr, 0.45f, 32.7, 4.5, 2.2)
+        }
+    }
+
+    private fun synthSynthwave(pad: Int, sr: Int): FloatArray {
+        val rng = Random(1984 + pad)
+        return when (pad) {
+            0 -> kick(sr, 0.48f, 190.0, 52.0, 26.0, 7.0, 0.38, 1.85)
+            1 -> snare(sr, 0.38f, 215.0, 11.0, 0.75, 2600.0, 0.45)
+            2 -> clap(sr, 0.28f, 14.0, 1400.0, rng)
+            3 -> rim(sr, 0.10f, 720.0, 1950.0)
+            4 -> hat(sr, 0.10f, 36.0, 0.82f, rng)
+            5 -> hat(sr, 0.44f, 7.2, 0.80f, rng)
+            6 -> tom(sr, 0.42f, 260.0, 130.0, 7.5)
+            7 -> tom(sr, 0.48f, 160.0, 80.0, 6.8)
+            8 -> sub808(sr, 0.85f, 55.0, 2.8, 1.6)
+            9 -> cowbell(sr, 0.26f, 560.0, 840.0, 12.0)
+            10 -> shaker(sr, 0.18f, 20.0, rng)
+            11 -> zap(sr, 0.24f, 2200.0, 140.0, 15.0)
+            12 -> shaker(sr, 0.14f, 26.0, rng)
+            13 -> crash(sr, 1.4f, 2.4, rng)
+            14 -> fxImpact(sr, 0.65f, 200.0, 45.0, rng)
+            else -> zap(sr, 0.28f, 3200.0, 95.0, 20.0)
+        }
+    }
+
+    private fun synthDnb(pad: Int, sr: Int): FloatArray {
+        val rng = Random(1740 + pad)
+        return when (pad) {
+            0 -> kick(sr, 0.32f, 240.0, 55.0, 36.0, 9.5, 0.55, 2.0)
+            1 -> snare(sr, 0.20f, 245.0, 24.0, 0.88, 3600.0, 0.45)
+            2 -> snare(sr, 0.14f, 280.0, 30.0, 0.70, 3200.0, 0.25)
+            3 -> rim(sr, 0.08f, 820.0, 2400.0)
+            4 -> hat(sr, 0.06f, 58.0, 0.94f, rng)
+            5 -> hat(sr, 0.28f, 12.0, 0.88f, rng)
+            6 -> crash(sr, 0.55f, 4.5, rng)
+            7 -> shaker(sr, 0.11f, 32.0, rng)
+            8 -> sub808(sr, 0.95f, 43.6, 2.2, 2.2)
+            9 -> metallicPerc(sr, 0.16f, 480.0, 720.0, 1100.0, 18.0)
+            10 -> tom(sr, 0.22f, 220.0, 120.0, 12.0)
+            11 -> percWood(sr, 0.10f, 850.0, 34.0)
+            12 -> shaker(sr, 0.14f, 24.0, rng)
+            13 -> crash(sr, 1.1f, 3.0, rng)
+            14 -> zap(sr, 0.18f, 2800.0, 150.0, 24.0)
+            else -> sub808(sr, 0.55f, 36.0, 4.0, 2.5)
+        }
+    }
+
+    private fun synthReggaeton(pad: Int, sr: Int): FloatArray {
+        val rng = Random(9600 + pad)
+        return when (pad) {
+            0 -> kick(sr, 0.38f, 180.0, 50.0, 28.0, 7.8, 0.45, 1.7)
+            1 -> snare(sr, 0.24f, 220.0, 18.0, 0.80, 2800.0, 0.42)
+            2 -> clap(sr, 0.24f, 12.0, 1500.0, rng)
+            3 -> darboukaTek(sr, 0.16f, 480.0, rng)
+            4 -> darboukaDoum(sr, 0.35f, 120.0)
+            5 -> shaker(sr, 0.16f, 26.0, rng)
+            6 -> shaker(sr, 0.09f, 38.0, rng)
+            7 -> percWood(sr, 0.16f, 540.0, 22.0)
+            8 -> sub808(sr, 0.85f, 46.0, 2.6, 1.8)
+            9 -> tom(sr, 0.26f, 210.0, 115.0, 10.0)
+            10 -> rim(sr, 0.09f, 920.0, 2100.0)
+            11 -> cowbell(sr, 0.26f, 580.0, 880.0, 12.0)
+            12 -> shaker(sr, 0.14f, 22.0, rng)
+            13 -> crash(sr, 0.95f, 3.2, rng)
+            14 -> zap(sr, 0.26f, 1800.0, 120.0, 15.0)
+            else -> fxImpact(sr, 0.55f, 220.0, 50.0, rng)
         }
     }
 

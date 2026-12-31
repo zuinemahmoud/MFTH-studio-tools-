@@ -136,6 +136,9 @@ class AudioTrackEngine(
     @Volatile private var activeIsPcm16 = forcePcm16
     @Volatile private var activeFormatLabel = if (forcePcm16) "PCM 16 (sûr)" else "PCM Float 32"
     @Volatile private var lastAdaptationReason = ""
+    @Volatile private var sectionMuteDrums = false
+    @Volatile private var sectionMuteBass = false
+    @Volatile private var sectionMuteSynth = false
 
     private var audioThread: Thread? = null
     private var focusRequest: AudioFocusRequest? = null
@@ -609,6 +612,12 @@ class AudioTrackEngine(
 
     override fun updateMixer(channels: List<MixerChannel>) {
         mixerChannelsRef.set(channels)
+    }
+
+    override fun setArrangementStemMutes(muteDrums: Boolean, muteBass: Boolean, muteSynth: Boolean) {
+        sectionMuteDrums = muteDrums
+        sectionMuteBass = muteBass
+        sectionMuteSynth = muteSynth
     }
 
     override fun updateFxRack(rack: Map<MixerBus, List<FxSlot>>) {
@@ -1490,7 +1499,7 @@ class AudioTrackEngine(
                     }
                     val minHardwareFrames = if (minBytes > 0) minBytes / bytesPerFrame else 256
                     val capFrames = try { track.bufferCapacityInFrames } catch (_: Throwable) { pendingBuf }
-                    val safeRequested = maxOf(pendingBuf, minHardwareFrames)
+                    val safeRequested = maxOf(pendingBuf, minHardwareFrames, nextBlock * 2)
                     if (safeRequested > capFrames) {
                         restartRequested = true
                     } else {
@@ -1688,9 +1697,9 @@ class AudioTrackEngine(
                 val delayFrames = (samplesPerStep * 3.0).toInt().coerceIn(512, maxDelaySamples - 1)
                 val delayFb = 0.42f
 
-                val drumsActive = if (anyBusSolo) (chDrums?.solo == true) else (chDrums?.muted != true)
-                val bassActive = if (anyBusSolo) (chBass?.solo == true) else (chBass?.muted != true)
-                val synthActive = if (anyBusSolo) (chSynth?.solo == true) else (chSynth?.muted != true)
+                val drumsActive = (if (anyBusSolo) (chDrums?.solo == true) else (chDrums?.muted != true)) && !sectionMuteDrums
+                val bassActive = (if (anyBusSolo) (chBass?.solo == true) else (chBass?.muted != true)) && !sectionMuteBass
+                val synthActive = (if (anyBusSolo) (chSynth?.solo == true) else (chSynth?.muted != true)) && !sectionMuteSynth
 
                 val dVol = if (drumsActive) (chDrums?.volume ?: 0.9f) else 0f
                 val dPan = chDrums?.pan ?: 0f

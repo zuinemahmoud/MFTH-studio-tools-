@@ -91,6 +91,7 @@ fun PadsScreen(
     onToggleAiLock: (TrackAiLock) -> Unit = {},
     onTriggerQuickAiAction: (AiQuickAction) -> Unit = {},
     onOpenAiQuickSheet: () -> Unit = {},
+    onAutoPopulateFromLibrary: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -157,6 +158,22 @@ fun PadsScreen(
                     modifier = Modifier.testTag("kit_chip_${kit.id}"),
                 )
             }
+            FilterChip(
+                selected = false,
+                onClick = onAutoPopulateFromLibrary,
+                label = {
+                    Text(
+                        text = "Auto-Kit Biblio",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = tokens.accentSecondary.copy(alpha = 0.18f),
+                    labelColor = tokens.accentSecondary,
+                ),
+                modifier = Modifier.testTag("pads_autokit_library_chip"),
+            )
         }
 
         if (kitType.isApproximation) {

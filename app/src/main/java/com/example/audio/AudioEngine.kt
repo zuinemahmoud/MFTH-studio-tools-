@@ -61,6 +61,7 @@ interface AudioEngine {
     fun updateBass(params: BassParams, pattern: BassPattern)
     fun updateSynth(params: SynthParams, pattern: SynthPattern)
     fun updateMixer(channels: List<MixerChannel>)
+    fun setArrangementStemMutes(muteDrums: Boolean, muteBass: Boolean, muteSynth: Boolean) {}
     fun updateFxRack(rack: Map<MixerBus, List<FxSlot>>)
     fun loadKit(kitType: DrumKitType)
     fun setCustomPadSample(padIndex: Int, pcm: FloatArray)
