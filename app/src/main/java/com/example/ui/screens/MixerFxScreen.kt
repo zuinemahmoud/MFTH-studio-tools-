@@ -68,6 +68,7 @@ import com.example.fx.MixerBus
 import com.example.fx.MixerChannel
 import com.example.fx.sidechainGainAtPhase
 import com.example.fx.sidechainQuickPresets
+import com.example.ui.components.AutomationLaneEditor
 import com.example.ui.components.SpectrumEqVisualizer
 import com.example.ui.components.StudioKnob
 import com.example.ui.components.TrackAiControlStrip
@@ -92,6 +93,10 @@ fun MixerFxScreen(
     onSetMacroTarget: (index: Int, paramId: String, label: String) -> Unit,
     onSetMacroValue: (index: Int, normValue: Float) -> Unit,
     onClearAutomation: () -> Unit,
+    onSetAutomationPoint: (stepIndex: Int, paramId: String, normValue: Float) -> Unit = { _, _, _ -> },
+    onApplyAutomationCurve: (paramId: String, values: List<Float>) -> Unit = { _, _ -> },
+    onClearAutomationForParam: (paramId: String) -> Unit = {},
+    patternLength: Int = 16,
     statsFlow: StateFlow<AudioEngineStats>? = null,
     isMixAiLocked: Boolean = false,
     quickAiActions: List<AiQuickAction> = emptyList(),
@@ -458,6 +463,20 @@ fun MixerFxScreen(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                val liveStepStats = statsFlow?.collectAsStateWithLifecycle()?.value ?: stats
+                AutomationLaneEditor(
+                    macros = macros,
+                    automationPoints = automationPoints,
+                    patternLength = patternLength,
+                    currentStep = liveStepStats.currentStep,
+                    isPlaying = liveStepStats.isPlaying,
+                    isRecording = isAutomationRecording,
+                    onSetPoint = onSetAutomationPoint,
+                    onApplyCurve = onApplyAutomationCurve,
+                    onClearParam = onClearAutomationForParam,
+                )
             }
         }
         Spacer(modifier = Modifier.height(10.dp))

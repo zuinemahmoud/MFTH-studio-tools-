@@ -1,6 +1,6 @@
 {
   "name": "PulseForge",
-  "description": "Drum machine et studio rythmique temps réel avec 16 pads, séquenceur polyrythmique, 6 kits synthétisés hors-ligne et sauvegarde locale.",
+  "description": "Studio rythmique et boîte à rythmes temps réel : 32 pads, séquenceur 32/64 pas, 12 kits et 125 samples hors-ligne, 18 presets basse et synthé, 24 gammes, 29 styles, mixeur FX, arrangeur, assistant IA et export WAV/MIDI/ZIP.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

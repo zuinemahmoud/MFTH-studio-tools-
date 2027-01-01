@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure alpha-channel silhouette: 2x2 studio pads framed above a pulse waveform -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,27h15c3.3,0 6,2.7 6,6v10c0,3.3 -2.7,6 -6,6H33c-3.3,0 -6,-2.7 -6,-6V33C27,29.7 29.7,27 33,27z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M60,27h15c3.3,0 6,2.7 6,6v10c0,3.3 -2.7,6 -6,6H60c-3.3,0 -6,-2.7 -6,-6V33C54,29.7 56.7,27 60,27z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,59h15c3.3,0 6,2.7 6,6v10c0,3.3 -2.7,6 -6,6H33c-3.3,0 -6,-2.7 -6,-6V65C27,61.7 29.7,59 33,59z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M60,59h15c3.3,0 6,2.7 6,6v10c0,3.3 -2.7,6 -6,6H60c-3.3,0 -6,-2.7 -6,-6V65C54,61.7 56.7,59 60,59z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M24,54 L41,54 L47,42 L54,66 L61,46 L67,54 L84,54" />
+</vector>

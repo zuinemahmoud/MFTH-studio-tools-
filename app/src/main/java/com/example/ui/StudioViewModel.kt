@@ -90,6 +90,7 @@ import com.example.library.SampleLibraryEngine
 import com.example.library.SampleLicense
 import com.example.library.SampleSeedEntry
 import com.example.library.SampleSource
+import com.example.library.WaveformSlicerEngine
 import com.example.fx.AutomationPoint
 import com.example.fx.FxSlot
 import com.example.fx.FxType
@@ -1819,6 +1820,37 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _messages.tryEmit("Points d'automation effacés")
     }
 
+    fun setAutomationPoint(stepIndex: Int, paramId: String, normValue: Float) {
+        if (paramId.isBlank()) return
+        val safeVal = normValue.coerceIn(0f, 1f)
+        val safeStep = stepIndex.coerceIn(0, MAX_STEPS - 1)
+        commitProjectChange("Automation $paramId", recordUndo = false) { proj ->
+            val filtered = proj.automationPoints.filterNot { it.stepIndex == safeStep && it.paramId == paramId }
+            proj.copy(automationPoints = filtered + AutomationPoint(safeStep, paramId, safeVal))
+        }
+    }
+
+    fun applyAutomationCurve(paramId: String, values: List<Float>) {
+        if (paramId.isBlank() || values.isEmpty()) return
+        val maxLen = values.size.coerceAtMost(MAX_STEPS)
+        commitProjectChange("Courbe automation $paramId") { proj ->
+            val filtered = proj.automationPoints.filterNot { it.paramId == paramId && it.stepIndex in 0 until maxLen }
+            val added = (0 until maxLen).map { step ->
+                AutomationPoint(step, paramId, values[step].coerceIn(0f, 1f))
+            }
+            proj.copy(automationPoints = filtered + added)
+        }
+        _messages.tryEmit("Courbe appliquée ($maxLen pas).")
+    }
+
+    fun clearAutomationForParam(paramId: String) {
+        if (paramId.isBlank()) return
+        commitProjectChange("Piste automation effacée") { proj ->
+            proj.copy(automationPoints = proj.automationPoints.filterNot { it.paramId == paramId })
+        }
+        _messages.tryEmit("Piste d'automation effacée.")
+    }
+
     // --- Phase 3 : Bibliothèque de samples, import, micro & HTTPS ---
 
     fun importSamplesFromUris(uris: List<Uri>) {
@@ -2112,6 +2144,103 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _messages.tryEmit("$assigned slices assignés à partir du pad ${startPadIndex + 1}.")
             } catch (e: Throwable) {
                 _messages.tryEmit(e.message ?: "Découpe impossible.")
+            } finally {
+                _uiState.update { it.copy(isLibraryBusy = false) }
+            }
+        }
+    }
+
+    suspend fun detectSampleTransients(item: SampleItem, sensitivity: Float): List<Float> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                WaveformSlicerEngine.detectTransientMarkers(pcm, audioEngine.currentSampleRate, sensitivity)
+            }.getOrElse { WaveformSlicerEngine.computeEqualMarkers(4) }
+        }
+
+    fun previewSampleSlice(item: SampleItem, startFrac: Float, endFrac: Float, snapZeroCrossing: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val pcm = sampleLibrary.loadSamplePcm(item, audioEngine.currentSampleRate)
+                val slice = WaveformSlicerEngine.extractSlice(
+                    pcm = pcm,
+                    startFrac = startFrac,
+                    endFrac = endFrac,
+                    sampleRate = audioEngine.currentSampleRate,
+                    snapZeroCrossing = snapZeroCrossing,
+                )
+                if (slice.isNotEmpty()) audioEngine.previewSample(slice)
+            }
+        }
+    }
+
+    fun sliceSampleWithMarkers(
+        item: SampleItem,
+        markers: List<Float>,
+        startPadIndex: Int,
+        snapZeroCrossing: Boolean,
+        fillSequencerSteps: Boolean,
+    ) {
+        _uiState.update { it.copy(isLibraryBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val sr = audioEngine.currentSampleRate
+                val pcm = sampleLibrary.loadSamplePcm(item, sr)
+                val slices = WaveformSlicerEngine.sliceByMarkers(
+                    pcm = pcm,
+                    markers = markers,
+                    sampleRate = sr,
+                    snapZeroCrossing = snapZeroCrossing,
+                )
+                val safeStart = startPadIndex.coerceIn(0, 31)
+                val endIdx = (safeStart + slices.size).coerceAtMost(32)
+                var assigned = 0
+                slices.forEachIndexed { i, slicePcm ->
+                    val padIdx = safeStart + i
+                    if (padIdx in 0 until endIdx && slicePcm.isNotEmpty()) {
+                        audioEngine.setCustomPadSample(padIdx, slicePcm)
+                        assigned++
+                    }
+                }
+                commitProjectChange("Slicer ${item.name} ($assigned slices)") { proj ->
+                    val nextPads = proj.pads.map { p ->
+                        val rel = p.padIndex - safeStart
+                        if (rel in 0 until assigned) {
+                            p.copy(
+                                name = "${item.name.take(10)} #${rel + 1}",
+                                shortName = "SL${rel + 1}",
+                                customSampleId = item.id,
+                            )
+                        } else p
+                    }
+                    val nextPatterns = if (fillSequencerSteps && assigned > 0) {
+                        proj.patterns.map { pat ->
+                            if (pat.id == proj.activePatternId) {
+                                val stepSpan = (pat.safeLength / assigned).coerceAtLeast(1)
+                                pat.copy(
+                                    tracks = pat.tracks.map { trk ->
+                                        val rel = trk.padIndex - safeStart
+                                        if (rel in 0 until assigned) {
+                                            val hitStep = (rel * stepSpan).coerceIn(0, pat.safeLength - 1)
+                                            trk.copy(
+                                                steps = trk.steps.map { s ->
+                                                    if (s.index == hitStep) s.copy(active = true, velocity = 0.88f)
+                                                    else s.copy(active = false)
+                                                },
+                                            )
+                                        } else trk
+                                    },
+                                )
+                            } else pat
+                        }
+                    } else proj.patterns
+                    proj.copy(pads = nextPads, patterns = nextPatterns)
+                }
+                if (assigned > 0) audioEngine.triggerPad(safeStart, 0.9f)
+                val seqNote = if (fillSequencerSteps) " et séquencés" else ""
+                _messages.tryEmit("$assigned slices découpés vers pads ${safeStart + 1}–${safeStart + assigned}$seqNote.")
+            } catch (e: Throwable) {
+                _messages.tryEmit(e.message ?: "Découpe Slicer impossible.")
             } finally {
                 _uiState.update { it.copy(isLibraryBusy = false) }
             }
@@ -3360,6 +3489,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             audioEngine.setPlaying(true, withCountIn = false)
         }
         _messages.tryEmit("Style « ${style.name} » prêt (${style.bpm} BPM).")
+    }
+
+    fun applyStarterStyleById(styleId: String) {
+        val style = StyleTemplates.allStyles.firstOrNull { it.id.contains(styleId, ignoreCase = true) }
+            ?: StyleTemplates.allStyles.firstOrNull()
+            ?: return
+        applyStyleTemplate(style, autoPlay = true)
     }
 
     fun applyStyleVariation() {

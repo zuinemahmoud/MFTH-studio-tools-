@@ -89,6 +89,7 @@ import com.example.ui.StudioHub
 import com.example.ui.StudioViewModel
 import com.example.ui.components.AboutStudioDialog
 import com.example.ui.components.AiQuickSheet
+import com.example.ui.components.FirstBeatGuideDialog
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.MfthSplashOverlay
 import com.example.ui.components.PadEditorSheet
@@ -581,28 +582,17 @@ fun PulseForgeRoot(viewModel: StudioViewModel) {
     }
 
     if (ui.showGuideDialog) {
-        AlertDialog(
-            onDismissRequest = { viewModel.setShowGuide(false) },
-            containerColor = tokens.surfaceElevated,
-            title = { Text(stringResource(R.string.guide_title), color = tokens.accentPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.guide_step_1), style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(R.string.guide_step_2), style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(R.string.guide_step_3), style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(R.string.guide_step_4), style = MaterialTheme.typography.bodyMedium)
-                }
+        FirstBeatGuideDialog(
+            isPlaying = isPlaying,
+            onApplyStarterStyle = viewModel::applyStarterStyleById,
+            onTogglePlay = viewModel::togglePlay,
+            onOpenSlicerLibrary = { viewModel.navigate(StudioDestination.LIBRARY) },
+            onOpenAutomationMixer = { viewModel.navigate(StudioDestination.MIXER_FX) },
+            onFinish = {
+                viewModel.setShowGuide(false)
+                viewModel.dismissOnboardingBanner()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.setShowGuide(false)
-                        viewModel.dismissOnboardingBanner()
-                    },
-                ) {
-                    Text(stringResource(R.string.guide_close), color = tokens.accentPrimary)
-                }
-            },
+            onDismiss = { viewModel.setShowGuide(false) },
         )
     }
 
@@ -955,6 +945,10 @@ private fun StudioDestinationContent(
             onSetMacroTarget = viewModel::setMacroTarget,
             onSetMacroValue = viewModel::setMacroValue,
             onClearAutomation = viewModel::clearAutomation,
+            onSetAutomationPoint = viewModel::setAutomationPoint,
+            onApplyAutomationCurve = viewModel::applyAutomationCurve,
+            onClearAutomationForParam = viewModel::clearAutomationForParam,
+            patternLength = ui.project.activePattern?.safeLength ?: 16,
             statsFlow = viewModel.audioStats,
             isMixAiLocked = com.example.ai.TrackAiLock.MIXER in ui.aiLockedTracks,
             quickAiActions = AiQuickActionsCatalog.contextualActionsFor("mixer_fx", 2),
@@ -1018,6 +1012,9 @@ private fun StudioDestinationContent(
                 onPreviewTrimmed = viewModel::previewTrimmedSample,
                 selectedPadIndex = ui.selectedPadIndex,
                 onAutoPopulatePads = { viewModel.autoPopulatePadsFromLibrary() },
+                onDetectTransients = viewModel::detectSampleTransients,
+                onPreviewSlice = viewModel::previewSampleSlice,
+                onSliceWithMarkers = viewModel::sliceSampleWithMarkers,
                 modifier = Modifier.fillMaxSize(),
             )
         }

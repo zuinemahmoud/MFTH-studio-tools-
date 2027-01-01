@@ -283,6 +283,21 @@ fun AboutStudioDialog(
                     }
                 }
 
+                // Confidentialité & permissions (transparence Play Store)
+                Surface(
+                    color = tokens.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, tokens.border, RoundedCornerShape(12.dp)),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Confidentialité & permissions", style = MaterialTheme.typography.labelLarge, color = tokens.accentSuccess)
+                        Text("• Zéro publicité, zéro traceur publicitaire, aucun compte obligatoire", style = MaterialTheme.typography.bodySmall)
+                        Text("• Microphone (optionnel) : utilisé uniquement sur appui « Micro » et stocké en local", style = MaterialTheme.typography.bodySmall)
+                        Text("• Projets & samples : enregistrés localement sur l'appareil (import via sélecteur système)", style = MaterialTheme.typography.bodySmall)
+                        Text("• IA cloud (optionnelle) : requêtes chiffrées HTTPS uniquement lorsque vous les déclenchez", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
                 // Journal d'erreurs interne
                 Surface(
                     color = tokens.surface,

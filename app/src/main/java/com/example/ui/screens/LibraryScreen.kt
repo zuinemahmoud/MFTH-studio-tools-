@@ -97,6 +97,7 @@ import com.example.library.SampleDownloader
 import com.example.library.SampleItem
 import com.example.library.SampleLicense
 import com.example.sequencer.PadParams
+import com.example.ui.components.WaveformSlicerSheet
 import com.example.ui.theme.PulseForgeTheme
 import java.util.Locale
 
@@ -127,6 +128,9 @@ fun LibraryScreen(
     onPreviewTrimmed: (SampleItem, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
     selectedPadIndex: Int = 0,
     onAutoPopulatePads: () -> Unit = {},
+    onDetectTransients: suspend (SampleItem, Float) -> List<Float> = { _, _ -> listOf(0f, 0.25f, 0.5f, 0.75f) },
+    onPreviewSlice: (SampleItem, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
+    onSliceWithMarkers: (SampleItem, List<Float>, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -141,6 +145,7 @@ fun LibraryScreen(
     var showMicDialog by remember { mutableStateOf(false) }
     var assignTargetSample by remember { mutableStateOf<SampleItem?>(null) }
     var editTargetSample by remember { mutableStateOf<SampleItem?>(null) }
+    var sliceTargetSample by remember { mutableStateOf<SampleItem?>(null) }
     var deleteTargetSample by remember { mutableStateOf<SampleItem?>(null) }
 
     // Sélecteur de fichiers audio sans permission de stockage large (Play Policy)
@@ -158,7 +163,7 @@ fun LibraryScreen(
             showMicDialog = true
             onStartMic()
         } else {
-            onShowMessage("Permission microphone refusée.")
+            onShowMessage("Micro refusé (optionnel) : import audio et 125 samples intégrés restent disponibles.")
         }
     }
 
@@ -378,6 +383,10 @@ fun LibraryScreen(
                         onFavorite = { onToggleFavorite(item.id) },
                         onAssign = { assignTargetSample = item },
                         onQuickAssignActivePad = { onAssignToPad(item, selectedPadIndex) },
+                        onSlice = {
+                            onRequestWaveform(item)
+                            sliceTargetSample = item
+                        },
                         onEdit = { editTargetSample = item },
                         onDelete = { deleteTargetSample = item },
                     )
@@ -465,6 +474,21 @@ fun LibraryScreen(
         )
     }
 
+    // Slicer Waveform interactif (Égal, Transitoires, Manuel + pré-écoute par tranche)
+    sliceTargetSample?.let { target ->
+        WaveformSlicerSheet(
+            item = target,
+            waveformPreview = waveformPreviews[target.id].orEmpty(),
+            onDetectTransients = { sens -> onDetectTransients(target, sens) },
+            onPreviewSlice = { s, e -> onPreviewSlice(target, s, e, true) },
+            onApplySlice = { markers, startPad, snapZero, fillSteps ->
+                onSliceWithMarkers(target, markers, startPad, snapZero, fillSteps)
+                sliceTargetSample = null
+            },
+            onDismiss = { sliceTargetSample = null },
+        )
+    }
+
     // Confirmation suppression
     deleteTargetSample?.let { target ->
         AlertDialog(
@@ -501,6 +525,7 @@ private fun SampleCard(
     onFavorite: () -> Unit,
     onAssign: () -> Unit,
     onQuickAssignActivePad: () -> Unit,
+    onSlice: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -624,11 +649,19 @@ private fun SampleCard(
                     Text("Choisir Pad", maxLines = 1)
                 }
                 OutlinedButton(
+                    onClick = onSlice,
+                    modifier = Modifier.weight(0.95f).testTag("sample_slice_${item.id.take(8)}"),
+                ) {
+                    Icon(Icons.Filled.ContentCut, contentDescription = "Slicer", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Slice", maxLines = 1)
+                }
+                OutlinedButton(
                     onClick = onEdit,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(0.95f),
                 ) {
                     Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(3.dp))
                     Text("Éditer", maxLines = 1)
                 }
                 IconButton(onClick = onDelete) {
