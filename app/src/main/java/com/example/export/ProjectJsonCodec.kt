@@ -25,7 +25,7 @@ import java.util.UUID
 object ProjectJsonCodec {
 
     private const val FORMAT_ID = "pulseforge_project"
-    private const val FORMAT_VERSION = 1
+    private const val FORMAT_VERSION = 2
 
     fun encode(project: ProjectState): String {
         val root = JSONObject()
@@ -249,6 +249,7 @@ object ProjectJsonCodec {
             macros = studioBundle.macros,
             automationPoints = studioBundle.automationPoints,
             liveScenes = studioBundle.liveScenes,
+            arrangement = studioBundle.arrangement,
         )
     }
 }

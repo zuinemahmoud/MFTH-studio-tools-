@@ -150,6 +150,15 @@ class AudioTrackEngine(
     private val underrunBaseline = AtomicInteger(0)
     private val autoGrowCounter = AtomicInteger(0)
     private val autoAdaptCounter = AtomicInteger(0)
+    private val arrangerSnapRef = AtomicReference<com.example.arranger.ArrangerRuntimeSnapshot?>(null)
+    private val songModeEnabledAtomic = AtomicInteger(0)
+    private val pendingSeekSample = AtomicLong(-1L)
+    private val songSampleAtomic = AtomicLong(0L)
+    private val songBarAtomic = AtomicInteger(0)
+    private val songSectionAtomic = AtomicInteger(-1)
+    private val songLoopEnabledAtomic = AtomicInteger(0)
+    private val songLoopStartBarAtomic = AtomicInteger(0)
+    private val songLoopEndBarAtomic = AtomicInteger(4)
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -350,6 +359,7 @@ class AudioTrackEngine(
     private class Voice {
         @JvmField var active = false
         @JvmField var isMetronome = false
+        @JvmField var isAudioClip = false
         @JvmField var padIndex = 0
         @JvmField var chokeGroup = 0
         @JvmField var age = 0L
@@ -681,6 +691,45 @@ class AudioTrackEngine(
     }
 
     override fun exactStepPosition(): Double = java.lang.Double.longBitsToDouble(exactStepBits.get())
+
+    override fun updateArrangement(snapshot: com.example.arranger.ArrangerRuntimeSnapshot?) {
+        arrangerSnapRef.set(snapshot)
+        if (snapshot != null) {
+            songLoopEnabledAtomic.set(if (snapshot.loopEnabled) 1 else 0)
+            songLoopStartBarAtomic.set(snapshot.loopStartBar)
+            songLoopEndBarAtomic.set(snapshot.loopEndBar)
+        }
+    }
+
+    override fun setSongPlaybackMode(enabled: Boolean) {
+        songModeEnabledAtomic.set(if (enabled) 1 else 0)
+        commandQueue.enqueue(LockFreeCommandQueue.Type.SET_SONG_MODE, intArg = if (enabled) 1 else 0)
+    }
+
+    override fun seekToSongSample(sampleFrame: Long) {
+        val safe = sampleFrame.coerceAtLeast(0L)
+        pendingSeekSample.set(safe)
+        songSampleAtomic.set(safe)
+        commandQueue.enqueue(LockFreeCommandQueue.Type.SEEK_SONG_SAMPLE)
+    }
+
+    override fun setSongLoopRegion(enabled: Boolean, startBar: Int, endBar: Int) {
+        val safeStart = startBar.coerceAtLeast(0)
+        val safeEnd = endBar.coerceAtLeast(safeStart + 1)
+        songLoopEnabledAtomic.set(if (enabled) 1 else 0)
+        songLoopStartBarAtomic.set(safeStart)
+        songLoopEndBarAtomic.set(safeEnd)
+        commandQueue.enqueue(
+            LockFreeCommandQueue.Type.SET_SONG_LOOP,
+            intArg = if (enabled) 1 else 0,
+            floatArg1 = safeStart.toFloat(),
+            floatArg2 = safeEnd.toFloat(),
+        )
+    }
+
+    override fun exactSongSamplePosition(): Long = songSampleAtomic.get()
+
+    override fun exactSongBarIndex(): Int = songBarAtomic.get()
 
     override fun release() {
         stopEngine()
@@ -1094,6 +1143,13 @@ class AudioTrackEngine(
         var currentPatternStep = -1
         var barCount = 0L
         var voiceAgeCounter = 0L
+        val arrangerClock = com.example.arranger.ArrangerTransportClock()
+        var songModeEnabled = songModeEnabledAtomic.get() == 1
+        var songLoopEnabled = songLoopEnabledAtomic.get() == 1
+        var songLoopStartBar = songLoopStartBarAtomic.get()
+        var songLoopEndBar = songLoopEndBarAtomic.get()
+        var currentSongBar = 0
+        var currentSongSection = -1
         var rngState = 0x123456789ABCDEFuL
         var sidechainEnv = 0f
         var arpStepCounter = 0
@@ -1123,6 +1179,10 @@ class AudioTrackEngine(
         var restartBackoffMs = 60L
         var dcPrevInL = 0f; var dcPrevOutL = 0f
         var dcPrevInR = 0f; var dcPrevOutR = 0f
+        var dFiltLpL = 0f; var dFiltLpR = 0f
+        var bFiltLpL = 0f; var bFiltLpR = 0f
+        var sFiltLpL = 0f; var sFiltLpR = 0f
+        var mFiltLpL = 0f; var mFiltLpR = 0f
 
         val emptyFxSlots = emptyList<FxSlot>()
 
@@ -1173,6 +1233,7 @@ class AudioTrackEngine(
             v.stealingPending = false
             v.stealFadeGain = 1f
             v.isMetronome = false
+            v.isAudioClip = false
             v.padIndex = padIndex
             v.chokeGroup = pads.chokeGroup[padIndex]
             v.age = ++voiceAgeCounter
@@ -1266,6 +1327,7 @@ class AudioTrackEngine(
             v.stealingPending = false
             v.stealFadeGain = 1f
             v.isMetronome = true
+            v.isAudioClip = false
             v.padIndex = -1
             v.chokeGroup = 0
             v.age = ++voiceAgeCounter
@@ -1287,6 +1349,64 @@ class AudioTrackEngine(
             v.filterAlpha = 0.5f
             v.targetFilterAlpha = 0.5f
             v.filterRes = 0.9f
+            v.filterLp = 0f
+            v.filterBp = 0f
+            v.envStage = 0
+            v.envPos = 0f
+            v.envLevel = 0f
+            v.attackSamples = minEnvSamples
+            v.attackStep = 1f / minEnvSamples
+            v.holdSamples = buf.size.toFloat()
+            v.decaySamples = minEnvSamples
+            v.decayMult = FastDsp.decayMultiplier(minEnvSamples)
+            v.fadeSamples = minEnvSamples
+            v.fadeMult = FastDsp.decayMultiplier(minEnvSamples)
+        }
+
+        fun spawnAudioClipVoice(
+            buf: FloatArray,
+            gain: Float,
+            pan: Float,
+            sendA: Float,
+            sendB: Float,
+            filterCutoff: Float,
+        ) {
+            if (buf.isEmpty() || gain <= 0.0005f) return
+            val vi = allocateVoiceIndex(0)
+            val v = voices[vi]
+            val safeGain = gain.coerceIn(0f, 1.5f) * VOICE_HEADROOM
+            val gL = safeGain * FastDsp.panGainL(pan)
+            val gR = safeGain * FastDsp.panGainR(pan)
+            val cutoffNorm = filterCutoff.coerceIn(0.05f, 1f)
+            val cutoffHz = 120f + cutoffNorm * cutoffNorm * (maxPadCutoffHz - 120f)
+            val fNorm = cutoffHz.coerceIn(80f, maxPadCutoffHz) * piOverTwoSr
+            val fAlpha = (fNorm - fNorm * fNorm * fNorm * 0.16666667f).coerceIn(0.005f, 0.72f)
+            v.active = true
+            v.stealingPending = false
+            v.stealFadeGain = 1f
+            v.isMetronome = false
+            v.isAudioClip = true
+            v.padIndex = -1
+            v.chokeGroup = 0
+            v.age = ++voiceAgeCounter
+            v.sample = buf
+            v.startPos = 0.0
+            v.endPos = (buf.size - 1).toDouble()
+            v.pos = 0.0
+            v.stepRate = 1.0
+            v.reverse = false
+            v.loop = false
+            v.gainL = gL
+            v.gainR = gR
+            v.targetGainL = gL
+            v.targetGainR = gR
+            v.sendA = sendA.coerceIn(0f, 1f)
+            v.sendB = sendB.coerceIn(0f, 1f)
+            v.drive = 0f
+            v.filterBypass = cutoffNorm >= 0.98f
+            v.filterAlpha = fAlpha
+            v.targetFilterAlpha = fAlpha
+            v.filterRes = 0.85f
             v.filterLp = 0f
             v.filterBp = 0f
             v.envStage = 0
@@ -1478,6 +1598,182 @@ class AudioTrackEngine(
             }
         }
 
+        fun triggerArrangerStep(
+            snap: com.example.arranger.ArrangerRuntimeSnapshot,
+            barIdx: Int,
+            stepNum: Long,
+            samplesPerStep: Double,
+        ) {
+            val safeBar = barIdx.coerceIn(0, (snap.totalBars - 1).coerceAtLeast(0))
+            val secIdx = if (safeBar < snap.barSectionIndex.size) snap.barSectionIndex[safeBar] else -1
+            currentSongBar = safeBar
+            currentSongSection = secIdx
+
+            // Mute de section appliqué à l'échantillon exact
+            sectionMuteDrums = safeBar < snap.barMuteDrums.size && snap.barMuteDrums[safeBar]
+            sectionMuteBass = safeBar < snap.barMuteBass.size && snap.barMuteBass[safeBar]
+            sectionMuteSynth = safeBar < snap.barMuteSynth.size && snap.barMuteSynth[safeBar]
+
+            val stepInBar = (stepNum % snap.stepsPerBar.toLong()).toInt().coerceAtLeast(0)
+            currentPatternStep = stepInBar
+            if (stepInBar == 0 && stepNum > 0L) {
+                barCount++
+                patternAdvanceCounter.incrementAndGet()
+            }
+
+            if (metronomeEnabled && (stepInBar % snap.stepsPerBeat == 0)) {
+                spawnSimpleVoice(
+                    if (stepInBar == 0) metronomeAccent else metronomeNormal,
+                    if (stepInBar == 0) 0.9f else 0.7f,
+                )
+            }
+
+            val patIdx = if (safeBar < snap.barPatternIndex.size) snap.barPatternIndex[safeBar] else -1
+            if (patIdx >= 0 && patIdx < snap.patterns.size) {
+                val pat = snap.patterns[patIdx]
+                val patOffset = if (safeBar < snap.barPatternStepOffset.size) snap.barPatternStepOffset[safeBar] else 0
+                val patStep = (patOffset + stepInBar) % pat.lengthSteps.coerceAtLeast(1)
+                currentPatternStep = patStep
+                val swingFrac = SequencerMath.swingOffsetFraction(patStep, swingPercent)
+
+                if (!sectionMuteDrums) {
+                    for (p in 0 until TOTAL_PADS) {
+                        val trkLen = pat.trackLengths[p]
+                        val trkStep = ((patOffset + stepInBar) % trkLen).coerceAtLeast(0)
+                        val idx = p * MAX_STEPS + trkStep
+                        if (!pat.active[idx]) continue
+                        val prob = pat.probability[idx]
+                        if (prob < 0.999f && nextRandFloat() > prob) continue
+
+                        val vel = pat.velocity[idx]
+                        val micro = pat.microOffset[idx].toDouble()
+                        val pitch = pat.pitchCents[idx]
+                        val ratch = pat.ratchet[idx]
+                        val baseDelayFrames = ((swingFrac + micro) * samplesPerStep).toLong().coerceAtLeast(0L)
+
+                        if (ratch <= 1) {
+                            scheduleHit(baseDelayFrames, p, vel, pitch)
+                        } else {
+                            val subInterval = samplesPerStep / ratch.toDouble()
+                            for (r in 0 until ratch) {
+                                val subDelay = baseDelayFrames + (r * subInterval).toLong()
+                                val subVel = (vel * (1f - r * 0.06f)).coerceAtLeast(0.25f)
+                                scheduleHit(subDelay, p, subVel, pitch)
+                            }
+                        }
+                    }
+                }
+            }
+
+            val totalSongSteps = snap.totalBars * snap.stepsPerBar
+            val stepInt = if (totalSongSteps > 0) (stepNum % totalSongSteps.toLong()).toInt().coerceAtLeast(0) else 0
+
+            val hasBassMidi = safeBar < snap.barHasBassMidiBlock.size && snap.barHasBassMidiBlock[safeBar]
+            if (!sectionMuteBass && !hasBassMidi) {
+                val bassPat = bassPatternRef.get()
+                val bassStepIdx = (stepNum % bassPat.safeLength).toInt().coerceAtLeast(0)
+                val bs = bassPat.stepAt(bassStepIdx)
+                if (bs.active) {
+                    val gateSamples = (bs.gateSteps * samplesPerStep).toLong().coerceAtLeast(128L)
+                    bassDsp.noteOn(
+                        midiNote = bs.midiNote,
+                        centsOffset = bs.centsOffset,
+                        velocity = bs.velocity,
+                        accent = bs.accent,
+                        slide = bs.slide,
+                        gateSamples = gateSamples,
+                    )
+                }
+            }
+
+            val hasSynthMidi = safeBar < snap.barHasSynthMidiBlock.size && snap.barHasSynthMidiBlock[safeBar]
+            if (!sectionMuteSynth && !hasSynthMidi) {
+                val sParams = synthParamsRef.get()
+                val sPat = synthPatternRef.get()
+                val sStepIdx = (stepNum % sPat.safeLength).toInt().coerceAtLeast(0)
+                val ss = sPat.stepAt(sStepIdx)
+                if (ss.active) {
+                    val gateSamples = (ss.gateSteps * samplesPerStep).toLong().coerceAtLeast(256L)
+                    val intervals = sParams.scale.centsIntervals
+                    if (ss.isChord) {
+                        fillScaleDegree(sParams.rootNote, intervals, 3, ss.chordDegree, 0)
+                        fillScaleDegree(sParams.rootNote, intervals, 3, ss.chordDegree + 2, 1)
+                        fillScaleDegree(sParams.rootNote, intervals, 3, ss.chordDegree + 4, 2)
+                        if (sParams.arpMode == ArpMode.OFF) {
+                            for (cIdx in 0 until 3) {
+                                synthDsp.noteOn(chordMidiBuf[cIdx], chordCentsBuf[cIdx], ss.velocity, gateSamples)
+                            }
+                        } else {
+                            val pickIdx = when (sParams.arpMode) {
+                                ArpMode.UP -> arpStepCounter % 3
+                                ArpMode.DOWN -> 2 - (arpStepCounter % 3)
+                                ArpMode.UP_DOWN -> {
+                                    val pos = arpStepCounter % 4
+                                    if (pos < 3) pos else 4 - pos
+                                }
+                                ArpMode.RANDOM -> (nextRandFloat() * 3f).toInt().coerceIn(0, 2)
+                                ArpMode.OFF -> 0
+                            }
+                            arpStepCounter++
+                            synthDsp.noteOn(chordMidiBuf[pickIdx], chordCentsBuf[pickIdx], ss.velocity, (samplesPerStep * 1.1).toLong())
+                        }
+                    } else {
+                        fillScaleDegree(sParams.rootNote, intervals, 4, ss.chordDegree, 0)
+                        synthDsp.noteOn(chordMidiBuf[0], chordCentsBuf[0], ss.velocity, gateSamples)
+                    }
+                }
+            }
+
+            // Déclenchement O(log N) des blocs MIDI importés/placés sans aucune allocation
+            if (snap.midiTriggerStep.isNotEmpty()) {
+                var mi = snap.firstMidiIndexAtOrAfter(stepInt)
+                val mSteps = snap.midiTriggerStep
+                while (mi < mSteps.size && mSteps[mi] == stepInt) {
+                    val isBassNote = snap.midiTriggerIsBass[mi]
+                    val gate = (snap.midiTriggerDurSteps[mi] * samplesPerStep).toLong().coerceAtLeast(160L)
+                    if (isBassNote && !sectionMuteBass) {
+                        bassDsp.noteOn(
+                            midiNote = snap.midiTriggerPitch[mi],
+                            centsOffset = snap.midiTriggerCents[mi],
+                            velocity = snap.midiTriggerVel[mi],
+                            accent = snap.midiTriggerVel[mi] > 0.88f,
+                            slide = false,
+                            gateSamples = gate,
+                        )
+                    } else if (!isBassNote && !sectionMuteSynth) {
+                        synthDsp.noteOn(
+                            midiNote = snap.midiTriggerPitch[mi],
+                            centsOffset = snap.midiTriggerCents[mi],
+                            velocity = snap.midiTriggerVel[mi],
+                            gateSamples = gate,
+                        )
+                    }
+                    mi++
+                }
+            }
+
+            // Déclenchement O(log N) des blocs Audio (WAV/MP3) sans allocation
+            if (snap.audioTriggerStep.isNotEmpty()) {
+                var ai = snap.firstAudioIndexAtOrAfter(stepInt)
+                val aSteps = snap.audioTriggerStep
+                while (ai < aSteps.size && aSteps[ai] == stepInt) {
+                    val clipIdx = snap.audioTriggerClipIdx[ai]
+                    if (clipIdx in snap.audioClipPcms.indices) {
+                        val pcm = snap.audioClipPcms[clipIdx]
+                        if (pcm != null && pcm.size >= 2) {
+                            val gain = if (clipIdx < snap.audioClipGains.size) snap.audioClipGains[clipIdx] else 0.85f
+                            val pan = if (clipIdx < snap.audioClipPans.size) snap.audioClipPans[clipIdx] else 0f
+                            val sA = if (clipIdx < snap.audioClipSendAs.size) snap.audioClipSendAs[clipIdx] else 0f
+                            val sB = if (clipIdx < snap.audioClipSendBs.size) snap.audioClipSendBs[clipIdx] else 0f
+                            val filt = if (clipIdx < snap.audioClipFilters.size) snap.audioClipFilters[clipIdx] else 1f
+                            spawnAudioClipVoice(pcm, gain, pan, sA, sB, filt)
+                        }
+                    }
+                    ai++
+                }
+            }
+        }
+
         try {
             while (running) {
                 // Ajustement dynamique du tampon en direct (zéro coupure / zéro recréation AudioTrack)
@@ -1632,16 +1928,31 @@ class AudioTrackEngine(
                             val withCi = cmd.floatArg1 > 0.5f
                             if (wantPlay && !isPlaying) {
                                 isPlaying = true
-                                globalStep = -1L
-                                val pat = patternSnapRef.get()
-                                stepSampleAccum = SequencerMath.samplesPerStepDouble(currentSampleRate, bpm, pat.stepsPerBeat)
-                                if (withCi || countInEnabled) {
-                                    isCountingIn = true
-                                    countInRemainingSteps = pat.beatsPerBar * pat.stepsPerBeat
-                                    countInBeatRemaining = pat.beatsPerBar
-                                } else {
+                                val aSnap = arrangerSnapRef.get()
+                                if (songModeEnabled && aSnap != null) {
+                                    arrangerClock.configure(
+                                        sampleRate = currentSampleRate,
+                                        bpm = bpm,
+                                        timeSignature = aSnap.timeSignature,
+                                        totalBars = aSnap.totalBars,
+                                        loopEnabled = songLoopEnabled,
+                                        loopStartBar = songLoopStartBar,
+                                        loopEndBar = songLoopEndBar,
+                                    )
                                     isCountingIn = false
                                     countInBeatRemaining = 0
+                                } else {
+                                    globalStep = -1L
+                                    val pat = patternSnapRef.get()
+                                    stepSampleAccum = SequencerMath.samplesPerStepDouble(currentSampleRate, bpm, pat.stepsPerBeat)
+                                    if (withCi || countInEnabled) {
+                                        isCountingIn = true
+                                        countInRemainingSteps = pat.beatsPerBar * pat.stepsPerBeat
+                                        countInBeatRemaining = pat.beatsPerBar
+                                    } else {
+                                        isCountingIn = false
+                                        countInBeatRemaining = 0
+                                    }
                                 }
                             } else if (!wantPlay) {
                                 isPlaying = false
@@ -1659,6 +1970,12 @@ class AudioTrackEngine(
                             currentPatternStep = -1
                             barCount = 0L
                             stepSampleAccum = 0.0
+                            arrangerClock.reset()
+                            currentSongBar = 0
+                            currentSongSection = -1
+                            songSampleAtomic.set(0L)
+                            songBarAtomic.set(0)
+                            songSectionAtomic.set(-1)
                             killAllVoices(clearDelay = false)
                         }
                         LockFreeCommandQueue.Type.PANIC -> {
@@ -1688,6 +2005,53 @@ class AudioTrackEngine(
                         LockFreeCommandQueue.Type.SET_TEST_SINE -> {
                             testSineEnabled = cmd.intArg == 1
                         }
+                        LockFreeCommandQueue.Type.SET_SONG_MODE -> {
+                            songModeEnabled = cmd.intArg == 1
+                            if (songModeEnabled) {
+                                val aSnap = arrangerSnapRef.get()
+                                if (aSnap != null) {
+                                    arrangerClock.configure(
+                                        sampleRate = currentSampleRate,
+                                        bpm = bpm,
+                                        timeSignature = aSnap.timeSignature,
+                                        totalBars = aSnap.totalBars,
+                                        loopEnabled = songLoopEnabled,
+                                        loopStartBar = songLoopStartBar,
+                                        loopEndBar = songLoopEndBar,
+                                    )
+                                }
+                            }
+                        }
+                        LockFreeCommandQueue.Type.SEEK_SONG_SAMPLE -> {
+                            val target = pendingSeekSample.getAndSet(-1L)
+                            if (target >= 0L) {
+                                val aSnap = arrangerSnapRef.get()
+                                if (aSnap != null) {
+                                    arrangerClock.configure(
+                                        sampleRate = currentSampleRate,
+                                        bpm = bpm,
+                                        timeSignature = aSnap.timeSignature,
+                                        totalBars = aSnap.totalBars,
+                                        loopEnabled = songLoopEnabled,
+                                        loopStartBar = songLoopStartBar,
+                                        loopEndBar = songLoopEndBar,
+                                    )
+                                }
+                                arrangerClock.seekToSample(target)
+                                currentSongBar = arrangerClock.currentBarIndex
+                                currentSongSection = if (aSnap != null && currentSongBar in aSnap.barSectionIndex.indices) {
+                                    aSnap.barSectionIndex[currentSongBar]
+                                } else -1
+                                songSampleAtomic.set(arrangerClock.songSampleFrame)
+                                songBarAtomic.set(currentSongBar)
+                                songSectionAtomic.set(currentSongSection)
+                            }
+                        }
+                        LockFreeCommandQueue.Type.SET_SONG_LOOP -> {
+                            songLoopEnabled = cmd.intArg == 1
+                            songLoopStartBar = cmd.floatArg1.toInt().coerceAtLeast(0)
+                            songLoopEndBar = cmd.floatArg2.toInt().coerceAtLeast(songLoopStartBar + 1)
+                        }
                         LockFreeCommandQueue.Type.NONE -> Unit
                     }
                 }
@@ -1701,28 +2065,69 @@ class AudioTrackEngine(
                 val bassActive = (if (anyBusSolo) (chBass?.solo == true) else (chBass?.muted != true)) && !sectionMuteBass
                 val synthActive = (if (anyBusSolo) (chSynth?.solo == true) else (chSynth?.muted != true)) && !sectionMuteSynth
 
-                val dVol = if (drumsActive) (chDrums?.volume ?: 0.9f) else 0f
-                val dPan = chDrums?.pan ?: 0f
+                var dVol = if (drumsActive) (chDrums?.volume ?: 0.9f) else 0f
+                var dPan = chDrums?.pan ?: 0f
+                var dSendA = chDrums?.sendA ?: 0f
+                var dSendB = chDrums?.sendB ?: 0f
+                var dFilterNorm = 1f
+
+                var bVol = if (bassActive) (chBass?.volume ?: 0.85f) else 0f
+                var bPan = chBass?.pan ?: 0f
+                var bSendA = chBass?.sendA ?: 0f
+                var bSendB = chBass?.sendB ?: 0f
+                var bFilterNorm = 1f
+
+                var sVol = if (synthActive) (chSynth?.volume ?: 0.75f) else 0f
+                var sPan = chSynth?.pan ?: 0f
+                var sSendA = chSynth?.sendA ?: 0f
+                var sSendB = chSynth?.sendB ?: 0f
+                var sFilterNorm = 1f
+
+                var targetMasterGain = (chMaster?.volume ?: masterGain) * (if (chMaster?.muted == true) 0f else 1f)
+                var mFilterNorm = 1f
+                var mFxSend = 0f
+
+                if (songModeEnabled) {
+                    val aSnap = arrangerSnapRef.get()
+                    if (aSnap != null) {
+                        val curStep = (arrangerClock.currentStepIndex).toInt()
+                        dVol *= aSnap.drumsTrackGain * aSnap.getDrumsVolumeAtStep(curStep)
+                        dPan = (dPan + aSnap.drumsTrackPan + aSnap.getDrumsPanAtStep(curStep)).coerceIn(-1f, 1f)
+                        val dAutoFx = aSnap.getDrumsFxSendAtStep(curStep)
+                        dSendA = (dSendA + aSnap.drumsTrackSendA + dAutoFx * 0.5f).coerceIn(0f, 1f)
+                        dSendB = (dSendB + aSnap.drumsTrackSendB + dAutoFx * 0.7f).coerceIn(0f, 1f)
+                        dFilterNorm = minOf(aSnap.drumsTrackFilterCutoff, aSnap.getDrumsFilterCutoffAtStep(curStep)).coerceIn(0.05f, 1f)
+
+                        bVol *= aSnap.bassTrackGain * aSnap.getBassVolumeAtStep(curStep)
+                        bPan = (bPan + aSnap.bassTrackPan + aSnap.getBassPanAtStep(curStep)).coerceIn(-1f, 1f)
+                        val bAutoFx = aSnap.getBassFxSendAtStep(curStep)
+                        bSendA = (bSendA + aSnap.bassTrackSendA + bAutoFx * 0.5f).coerceIn(0f, 1f)
+                        bSendB = (bSendB + aSnap.bassTrackSendB + bAutoFx * 0.7f).coerceIn(0f, 1f)
+                        bFilterNorm = minOf(aSnap.bassTrackFilterCutoff, aSnap.getBassFilterCutoffAtStep(curStep)).coerceIn(0.05f, 1f)
+
+                        sVol *= aSnap.synthTrackGain * aSnap.getSynthVolumeAtStep(curStep)
+                        sPan = (sPan + aSnap.synthTrackPan + aSnap.getSynthPanAtStep(curStep)).coerceIn(-1f, 1f)
+                        val sAutoFx = aSnap.getSynthFxSendAtStep(curStep)
+                        sSendA = (sSendA + aSnap.synthTrackSendA + sAutoFx * 0.5f).coerceIn(0f, 1f)
+                        sSendB = (sSendB + aSnap.synthTrackSendB + sAutoFx * 0.7f).coerceIn(0f, 1f)
+                        sFilterNorm = minOf(aSnap.synthTrackFilterCutoff, aSnap.getSynthFilterCutoffAtStep(curStep)).coerceIn(0.05f, 1f)
+
+                        targetMasterGain *= aSnap.getMasterVolumeAtStep(curStep)
+                        mFilterNorm = aSnap.getMasterFilterCutoffAtStep(curStep).coerceIn(0.05f, 1f)
+                        mFxSend = aSnap.getMasterFxSendAtStep(curStep).coerceIn(0f, 1f)
+                    }
+                }
+                val dFiltAlpha = if (dFilterNorm < 0.98f) (0.015f + dFilterNorm * dFilterNorm * 0.85f).coerceIn(0.015f, 0.92f) else 1f
+                val bFiltAlpha = if (bFilterNorm < 0.98f) (0.015f + bFilterNorm * bFilterNorm * 0.85f).coerceIn(0.015f, 0.92f) else 1f
+                val sFiltAlpha = if (sFilterNorm < 0.98f) (0.015f + sFilterNorm * sFilterNorm * 0.85f).coerceIn(0.015f, 0.92f) else 1f
+                val mFiltAlpha = if (mFilterNorm < 0.98f) (0.015f + mFilterNorm * mFilterNorm * 0.85f).coerceIn(0.015f, 0.92f) else 1f
+
                 val targetDGL = dVol * FastDsp.panGainL(dPan)
                 val targetDGR = dVol * FastDsp.panGainR(dPan)
-                val dSendA = chDrums?.sendA ?: 0f
-                val dSendB = chDrums?.sendB ?: 0f
-
-                val bVol = if (bassActive) (chBass?.volume ?: 0.85f) else 0f
-                val bPan = chBass?.pan ?: 0f
                 val targetBGL = bVol * FastDsp.panGainL(bPan)
                 val targetBGR = bVol * FastDsp.panGainR(bPan)
-                val bSendA = chBass?.sendA ?: 0f
-                val bSendB = chBass?.sendB ?: 0f
-
-                val sVol = if (synthActive) (chSynth?.volume ?: 0.75f) else 0f
-                val sPan = chSynth?.pan ?: 0f
                 val targetSGL = sVol * FastDsp.panGainL(sPan)
                 val targetSGR = sVol * FastDsp.panGainR(sPan)
-                val sSendA = chSynth?.sendA ?: 0f
-                val sSendB = chSynth?.sendB ?: 0f
-
-                val targetMasterGain = (chMaster?.volume ?: masterGain) * (if (chMaster?.muted == true) 0f else 1f)
                 val padsSnapshot = padSnapRef.get()
 
                 // Précalcul par bloc des gains/pans/filtres de chaque pad (zéro trig/polynôme par échantillon)
@@ -1749,16 +2154,61 @@ class AudioTrackEngine(
                 var latestExactStep = 0.0
                 var updatedExactStep = false
 
+                val activeArrangerSnap = if (songModeEnabled) arrangerSnapRef.get() else null
+                if (activeArrangerSnap != null) {
+                    arrangerClock.configure(
+                        sampleRate = currentSampleRate,
+                        bpm = bpm,
+                        timeSignature = activeArrangerSnap.timeSignature,
+                        totalBars = activeArrangerSnap.totalBars,
+                        loopEnabled = songLoopEnabled,
+                        loopStartBar = songLoopStartBar,
+                        loopEndBar = songLoopEndBar,
+                    )
+                }
+
                 for (i in 0 until actualBlockFrames) {
                     if (isPlaying) {
-                        stepSampleAccum += 1.0
-                        if (stepSampleAccum >= samplesPerStep) {
-                            stepSampleAccum -= samplesPerStep
-                            globalStep++
-                            triggerSequencerStep(globalStep, samplesPerStep)
+                        if (activeArrangerSnap != null) {
+                            val flags = arrangerClock.processCurrentSampleAndAdvance()
+                            if ((flags and com.example.arranger.ArrangerTransportClock.FLAG_SONG_ENDED) != 0) {
+                                isPlaying = false
+                                bassDsp.noteOff()
+                                synthDsp.releaseAllNotes()
+                                arrangerClock.reset()
+                                currentSongBar = 0
+                                currentSongSection = -1
+                            } else {
+                                if ((flags and com.example.arranger.ArrangerTransportClock.FLAG_STEP_TRIGGERED) != 0) {
+                                    val arrangerSpStep = com.example.arranger.ArrangerClock.samplesPerStepDouble(
+                                        currentSampleRate,
+                                        bpm,
+                                        activeArrangerSnap.stepsPerBeat,
+                                    )
+                                    triggerArrangerStep(
+                                        snap = activeArrangerSnap,
+                                        barIdx = arrangerClock.currentBarIndex,
+                                        stepNum = arrangerClock.currentStepIndex,
+                                        samplesPerStep = arrangerSpStep,
+                                    )
+                                }
+                                currentSongBar = arrangerClock.currentBarIndex
+                                currentSongSection = if (currentSongBar in activeArrangerSnap.barSectionIndex.indices) {
+                                    activeArrangerSnap.barSectionIndex[currentSongBar]
+                                } else -1
+                                latestExactStep = (arrangerClock.currentStepIndex % activeArrangerSnap.stepsPerBar.toLong()).toDouble()
+                                updatedExactStep = true
+                            }
+                        } else {
+                            stepSampleAccum += 1.0
+                            if (stepSampleAccum >= samplesPerStep) {
+                                stepSampleAccum -= samplesPerStep
+                                globalStep++
+                                triggerSequencerStep(globalStep, samplesPerStep)
+                            }
+                            latestExactStep = if (globalStep < 0L) 0.0 else (globalStep % pat.lengthSteps).toDouble() + (stepSampleAccum / samplesPerStep)
+                            updatedExactStep = true
                         }
-                        latestExactStep = if (globalStep < 0L) 0.0 else (globalStep % pat.lengthSteps).toDouble() + (stepSampleAccum / samplesPerStep)
-                        updatedExactStep = true
                     }
 
                     for (si in 0 until MAX_SCHEDULED_HITS) {
@@ -1787,6 +2237,8 @@ class AudioTrackEngine(
                     // ---- Bus 1 : Batterie (plafonné par palier matériel : 16 / 24 / 32 voix) ----
                     var drumL = 0f
                     var drumR = 0f
+                    var clipL = 0f
+                    var clipR = 0f
                     var sendAL = 0f
                     var sendAR = 0f
                     var sendBL = 0f
@@ -1811,7 +2263,7 @@ class AudioTrackEngine(
                         }
 
                         // Lissage dynamique volume/pan/filtre par voix à partir des valeurs précalculées du bloc
-                        if (!v.isMetronome && v.padIndex >= 0) {
+                        if (!v.isMetronome && !v.isAudioClip && v.padIndex >= 0) {
                             val pIdx = v.padIndex
                             v.targetGainL = v.velocity * padTargetGainL[pIdx]
                             v.targetGainR = v.velocity * padTargetGainR[pIdx]
@@ -1906,8 +2358,13 @@ class AudioTrackEngine(
                         val outS = s * v.envLevel * v.stealFadeGain * edgeFade
                         val l = outS * v.gainL
                         val r = outS * v.gainR
-                        drumL += l
-                        drumR += r
+                        if (v.isAudioClip) {
+                            clipL += l
+                            clipR += r
+                        } else {
+                            drumL += l
+                            drumR += r
+                        }
                         if (v.sendA > 0.01f) {
                             sendAL += l * v.sendA
                             sendAR += r * v.sendA
@@ -1930,8 +2387,8 @@ class AudioTrackEngine(
                         }
                     }
 
-                    val dOutL: Float
-                    val dOutR: Float
+                    var dOutL: Float
+                    var dOutR: Float
                     if (drumsFxActive) {
                         drumsFx.processStereo(drumL, drumR, fxDrumsSlots, bpm, 0f)
                         dOutL = drumsFx.outL * smoothDGL
@@ -1939,6 +2396,12 @@ class AudioTrackEngine(
                     } else {
                         dOutL = drumL * smoothDGL
                         dOutR = drumR * smoothDGR
+                    }
+                    if (dFiltAlpha < 0.99f) {
+                        dFiltLpL = FastDsp.flushDenormal(dFiltLpL + dFiltAlpha * (dOutL - dFiltLpL))
+                        dFiltLpR = FastDsp.flushDenormal(dFiltLpR + dFiltAlpha * (dOutR - dFiltLpR))
+                        dOutL = dFiltLpL
+                        dOutR = dFiltLpR
                     }
                     val dPk = maxOf(abs(dOutL), abs(dOutR))
                     if (dPk > blockDrumsPeak) blockDrumsPeak = dPk
@@ -1953,8 +2416,8 @@ class AudioTrackEngine(
 
                     // ---- Bus 2 : Basse ----
                     val bassMono = bassDsp.processSample()
-                    val bOutL: Float
-                    val bOutR: Float
+                    var bOutL: Float
+                    var bOutR: Float
                     if (bassFxActive) {
                         bassFx.processStereo(bassMono, bassMono, fxBassSlots, bpm, sidechainEnv)
                         bOutL = bassFx.outL * smoothBGL
@@ -1962,6 +2425,12 @@ class AudioTrackEngine(
                     } else {
                         bOutL = bassMono * smoothBGL
                         bOutR = bassMono * smoothBGR
+                    }
+                    if (bFiltAlpha < 0.99f) {
+                        bFiltLpL = FastDsp.flushDenormal(bFiltLpL + bFiltAlpha * (bOutL - bFiltLpL))
+                        bFiltLpR = FastDsp.flushDenormal(bFiltLpR + bFiltAlpha * (bOutR - bFiltLpR))
+                        bOutL = bFiltLpL
+                        bOutR = bFiltLpR
                     }
                     val bPk = maxOf(abs(bOutL), abs(bOutR))
                     if (bPk > blockBassPeak) blockBassPeak = bPk
@@ -1976,8 +2445,8 @@ class AudioTrackEngine(
 
                     // ---- Bus 3 : Synthé ----
                     val synthMono = synthDsp.processSample()
-                    val sOutL: Float
-                    val sOutR: Float
+                    var sOutL: Float
+                    var sOutR: Float
                     if (synthFxActive) {
                         synthFx.processStereo(synthMono, synthMono, fxSynthSlots, bpm, sidechainEnv)
                         sOutL = synthFx.outL * smoothSGL
@@ -1985,6 +2454,12 @@ class AudioTrackEngine(
                     } else {
                         sOutL = synthMono * smoothSGL
                         sOutR = synthMono * smoothSGR
+                    }
+                    if (sFiltAlpha < 0.99f) {
+                        sFiltLpL = FastDsp.flushDenormal(sFiltLpL + sFiltAlpha * (sOutL - sFiltLpL))
+                        sFiltLpR = FastDsp.flushDenormal(sFiltLpR + sFiltAlpha * (sOutR - sFiltLpR))
+                        sOutL = sFiltLpL
+                        sOutR = sFiltLpR
                     }
                     val sPk = maxOf(abs(sOutL), abs(sOutR))
                     if (sPk > blockSynthPeak) blockSynthPeak = sPk
@@ -1995,6 +2470,13 @@ class AudioTrackEngine(
                     if (sSendB > 0.005f) {
                         sendBL += sOutL * sSendB
                         sendBR += sOutR * sSendB
+                    }
+                    if (mFxSend > 0.005f) {
+                        val mSnd = mFxSend * 0.5f
+                        sendAL += (dOutL + bOutL + sOutL + clipL) * mSnd
+                        sendAR += (dOutR + bOutR + sOutR + clipR) * mSnd
+                        sendBL += (dOutL + bOutL + sOutL + clipL) * mSnd
+                        sendBR += (dOutR + bOutR + sOutR + clipR) * mSnd
                     }
 
                     // ---- Bus Aux A : Écho ping-pong (bypassé si inactif & queue terminée) ----
@@ -2083,8 +2565,15 @@ class AudioTrackEngine(
                     }
 
                     // ---- Bus Master (équilibré, protégé par le limiteur doux ±0.995) ----
-                    var sumL = (dOutL + bOutL + sOutL) + auxDL * 0.36f + revL * 0.16f
-                    var sumR = (dOutR + bOutR + sOutR) + auxDR * 0.36f + revR * 0.16f
+                    var sumL = (dOutL + bOutL + sOutL + clipL) + auxDL * 0.36f + revL * 0.16f
+                    var sumR = (dOutR + bOutR + sOutR + clipR) + auxDR * 0.36f + revR * 0.16f
+
+                    if (mFiltAlpha < 0.99f) {
+                        mFiltLpL = FastDsp.flushDenormal(mFiltLpL + mFiltAlpha * (sumL - mFiltLpL))
+                        mFiltLpR = FastDsp.flushDenormal(mFiltLpR + mFiltAlpha * (sumR - mFiltLpR))
+                        sumL = mFiltLpL
+                        sumR = mFiltLpR
+                    }
 
                     // Test sinus 440 Hz (-12 dB) avec rampe douce 10 ms
                     if (testSineEnabled) {
@@ -2140,6 +2629,11 @@ class AudioTrackEngine(
                 // Une seule barrière atomique par bloc au lieu de 48 000/s
                 if (updatedExactStep) {
                     exactStepBits.set(java.lang.Double.doubleToRawLongBits(latestExactStep))
+                    if (activeArrangerSnap != null) {
+                        songSampleAtomic.set(arrangerClock.songSampleFrame)
+                        songBarAtomic.set(currentSongBar)
+                        songSectionAtomic.set(currentSongSection)
+                    }
                 }
 
                 var activeVoicesCount = synthDsp.activeVoiceCount()
@@ -2360,6 +2854,9 @@ class AudioTrackEngine(
                         cpuPeakPercent = cpuPeakHold,
                         bufferCapacityFrames = capacityFrames,
                         bufferLoadPercent = bufferLoadPct,
+                        currentSongSample = songSampleAtomic.get(),
+                        currentSongBar = songBarAtomic.get(),
+                        currentSongSectionIndex = songSectionAtomic.get(),
                     )
                 }
             }

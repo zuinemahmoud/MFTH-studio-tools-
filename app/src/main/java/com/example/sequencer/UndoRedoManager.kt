@@ -9,7 +9,7 @@ data class UndoSnapshot(
 /**
  * Pile Annuler / Rétablir avec descriptions lisibles en français.
  */
-class UndoRedoManager(private val maxHistory: Int = 150) {
+class UndoRedoManager(private val maxHistory: Int = Int.MAX_VALUE) {
     private val undoStack = ArrayDeque<UndoSnapshot>()
     private val redoStack = ArrayDeque<UndoSnapshot>()
 
@@ -24,8 +24,10 @@ class UndoRedoManager(private val maxHistory: Int = 150) {
 
     fun push(previousState: ProjectState, description: String) {
         undoStack.addLast(UndoSnapshot(description = description, state = previousState))
-        while (undoStack.size > maxHistory) {
-            undoStack.removeFirst()
+        if (maxHistory != Int.MAX_VALUE) {
+            while (undoStack.size > maxHistory) {
+                undoStack.removeFirst()
+            }
         }
         redoStack.clear()
     }

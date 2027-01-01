@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.PulseForgeApp
+import com.example.arranger.effectiveArrangement
 import com.example.ai.AiActionValidator
 import com.example.ai.AiApiProfile
 import com.example.ai.AiApiProfileCodec
@@ -272,6 +273,27 @@ data class StudioUiState(
     val wikiAnswer: WikiAnswer? = null,
     val showSplashOverlay: Boolean = true,
     val aiLockedTracks: Set<TrackAiLock> = emptySet(),
+    val currentSongBar: Int = 0,
+    val lastAutoSaveMs: Long = 0L,
+    val isAutoSaving: Boolean = false,
+    val recoveryCandidate: com.example.arranger.RecoveryCheckpoint? = null,
+    val arrangerSnapMode: com.example.arranger.ArrangerSnapMode = com.example.arranger.ArrangerSnapMode.BAR,
+    val arrangerSelectedBlockId: String? = null,
+    val arrangerCopiedBlock: com.example.arranger.ArrangerBlock? = null,
+    val audioBpmWarnings: List<com.example.arranger.AudioBpmWarning> = emptyList(),
+    val pendingLinkedBlockChoiceId: String? = null,
+    val arrangerStructureTemplates: List<com.example.arranger.SongStructureTemplate> = com.example.arranger.ArrangerStructureTemplates.ALL_TEMPLATES,
+    val pendingLoopToSongProposal: com.example.arranger.LoopToSongProposal? = null,
+    val arrangerTransitions: List<com.example.arranger.ArrangerTransitionSuggestion> = emptyList(),
+    val showArrangerTransitionsPanel: Boolean = false,
+    val arrangerAutomationMode: Boolean = false,
+    val arrangerActiveAutomationTarget: com.example.arranger.ArrangerAutomationTarget = com.example.arranger.ArrangerAutomationTarget.VOLUME,
+    val arrangerActiveAutomationTrackId: String? = null,
+    val pendingAiArrangementProposal: com.example.arranger.AiArrangementProposal? = null,
+    val aiArrangementQueryText: String = "",
+    val showAiArrangementDialog: Boolean = false,
+    val showArrangerMixerPanel: Boolean = false,
+    val showArrangerExportDialog: Boolean = false,
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -288,6 +310,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val micRecorder = MicRecorder(audioEngine.currentSampleRate)
     private val undoRedo = UndoRedoManager()
     private val projectLock = Any()
+    private val recoveryStore = com.example.arranger.ArrangerRecoveryStore(
+        java.io.File(application.filesDir, "arranger_recovery"),
+    )
     private val midiController = AndroidMidiController(application) { event, target ->
         handleIncomingMidiEvent(event, target)
     }
@@ -327,6 +352,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val waveformDispatcher = Dispatchers.IO.limitedParallelism(2)
     private val inFlightWaveforms: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val arrangerSamplePcmCache = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
 
     init {
         observeProjectsAndSettings()
@@ -416,7 +442,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val count = st.patternAdvanceCount
                 if (count > lastAdvanceSeen) {
                     lastAdvanceSeen = count
-                    handleBarCompleted()
+                    if (!_uiState.value.project.songMode) {
+                        handleBarCompleted()
+                    }
+                }
+                if (_uiState.value.project.songMode && st.currentSongBar != _uiState.value.currentSongBar) {
+                    val sectionIdx = if (st.currentSongSectionIndex >= 0) st.currentSongSectionIndex else _uiState.value.lastSongIndex
+                    _uiState.update {
+                        it.copy(
+                            currentSongBar = st.currentSongBar,
+                            lastSongIndex = sectionIdx,
+                        )
+                    }
                 }
                 if (st.isPlaying && st.currentStep != lastAutoStepSeen && st.currentStep >= 0) {
                     lastAutoStepSeen = st.currentStep
@@ -508,7 +545,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }.getOrNull()
                 val project = firstFromDb ?: repository.ensureStarterProject()
 
+                val pendingRecovery = withContext(Dispatchers.IO) {
+                    recoveryStore.loadPendingCheckpoint()
+                }
                 runCatching { settingsStore.setLastProjectId(project.id) }
+                preloadArrangerAudioSamples(project)
                 applyProjectToEngine(project, reloadKit = true)
                 restoreCustomPadSamplesFromLibrary(project.pads)
                 _uiState.update {
@@ -517,6 +558,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         project = project,
                         settings = activeSettings,
                         recommendedAudioProfile = initialProfile ?: it.recommendedAudioProfile,
+                        lastAutoSaveMs = project.updatedAtMs,
+                        recoveryCandidate = pendingRecovery,
                     )
                 }
                 if (initialProfile == null) {
@@ -596,7 +639,52 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         audioEngine.updateMixer(project.mixerChannels)
         audioEngine.updateFxRack(project.fxRack)
         project.activePattern?.let { audioEngine.updatePattern(it) }
-        syncArrangementMutesToEngine(project, _uiState.value.lastSongIndex)
+        val arrangerSnap = if (project.songMode || project.arrangement != null || project.songChain.isNotEmpty()) {
+            com.example.arranger.ArrangerRuntimeSnapshot.compile(
+                project = project,
+                audioPcmBySampleId = arrangerSamplePcmCache,
+                sampleRate = audioEngine.currentSampleRate,
+            )
+        } else {
+            null
+        }
+        audioEngine.updateArrangement(arrangerSnap)
+        audioEngine.setSongPlaybackMode(project.songMode)
+        if (!project.songMode) {
+            syncArrangementMutesToEngine(project, _uiState.value.lastSongIndex)
+        }
+    }
+
+    private fun preloadArrangerAudioSamples(project: ProjectState) {
+        val arr = project.arrangement ?: return
+        val missingIds = arr.blocks
+            .mapNotNull { (it.content as? com.example.arranger.ArrangerBlockContent.AudioBlock)?.sampleId }
+            .distinct()
+            .filter { !arrangerSamplePcmCache.containsKey(it) }
+        if (missingIds.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val allSamples = runCatching { sampleLibrary.samples.first() }.getOrDefault(emptyList())
+            val sr = audioEngine.currentSampleRate
+            var loadedAny = false
+            missingIds.forEach { sampleId ->
+                val item = allSamples.firstOrNull { it.id == sampleId } ?: return@forEach
+                runCatching { sampleLibrary.loadSamplePcm(item, sr) }.getOrNull()?.let { pcm ->
+                    if (pcm.isNotEmpty()) {
+                        arrangerSamplePcmCache[sampleId] = pcm
+                        loadedAny = true
+                    }
+                }
+            }
+            if (loadedAny) {
+                val latest = _uiState.value.project
+                val snap = com.example.arranger.ArrangerRuntimeSnapshot.compile(
+                    project = latest,
+                    audioPcmBySampleId = arrangerSamplePcmCache,
+                    sampleRate = sr,
+                )
+                audioEngine.updateArrangement(snap)
+            }
+        }
     }
 
     private fun syncArrangementMutesToEngine(project: ProjectState, songIndex: Int) {
@@ -672,9 +760,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun scheduleAutoSave(project: ProjectState) {
         autoSaveJob?.cancel()
+        _uiState.update { it.copy(isAutoSaving = true) }
         autoSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            // Instantané atomique de récupération avant l'écriture Room
+            runCatching {
+                val json = ProjectJsonCodec.encode(project)
+                recoveryStore.saveCheckpoint(
+                    projectId = project.id,
+                    projectName = project.name,
+                    projectJson = json,
+                    savedAtMs = project.updatedAtMs,
+                    markDirty = true,
+                )
+            }
             delay(350L)
             repository.saveProject(project)
+            recoveryStore.markClean()
+            _uiState.update {
+                it.copy(
+                    isAutoSaving = false,
+                    lastAutoSaveMs = System.currentTimeMillis(),
+                )
+            }
         }
     }
 
@@ -758,6 +865,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setBpm(bpm: Int) {
         val safe = bpm.coerceIn(MIN_BPM, MAX_BPM)
         commitProjectChange("Tempo : $safe BPM") { it.copy(bpm = safe) }
+        val warnings = com.example.arranger.ArrangerEditor.analyzeAudioBpmWarnings(_uiState.value.project, safe)
+        _uiState.update { it.copy(audioBpmWarnings = warnings) }
+        if (warnings.isNotEmpty()) {
+            _messages.tryEmit(
+                "Tempo $safe BPM : ${warnings.size} prise(s) audio non étirable(s) automatiquement.",
+            )
+        }
     }
 
     fun tapTempo() {
@@ -795,22 +909,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleSongMode() {
-        val chain = _uiState.value.project.songChain
-        if (!_uiState.value.project.songMode && chain.isEmpty()) {
+        val proj = _uiState.value.project
+        val effArr = com.example.arranger.ArrangementState.fromLegacyProject(proj)
+        val hasContent = proj.songChain.isNotEmpty() || effArr.sections.isNotEmpty()
+        if (!proj.songMode && !hasContent) {
             _messages.tryEmit("Ajoutez d'abord des patterns à la chaîne Morceau.")
             return
         }
         songRepeatCounter = 0
-        _uiState.update { it.copy(lastSongIndex = 0) }
-        commitProjectChange("Mode Morceau", recordUndo = false) { proj ->
-            val nextMode = !proj.songMode
-            val sorted = proj.songChain.sortedBy { it.orderIndex }
+        commitProjectChange("Mode Morceau", recordUndo = false) { p ->
+            val nextMode = !p.songMode
+            val sorted = p.songChain.sortedBy { it.orderIndex }
             val firstPatId = if (nextMode) {
-                sorted.firstOrNull()?.patternId?.takeIf { id -> proj.patterns.any { it.id == id } } ?: proj.activePatternId
+                sorted.firstOrNull()?.patternId?.takeIf { id -> p.patterns.any { it.id == id } } ?: p.activePatternId
             } else {
-                proj.activePatternId
+                p.activePatternId
             }
-            proj.copy(songMode = nextMode, activePatternId = firstPatId)
+            val syncedArr = p.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(p)
+            p.copy(songMode = nextMode, activePatternId = firstPatId, arrangement = syncedArr)
         }
     }
 
@@ -1165,23 +1281,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 orderIndex = p.songChain.size,
                 repeats = 1,
             )
-            p.copy(songChain = p.songChain + entry)
+            withLegacyChainSynced(p.copy(songChain = p.songChain + entry))
         }
     }
 
     fun removeSongEntry(entryId: String) {
         commitProjectChange("Retrait de la chaîne Morceau") { p ->
             val cleaned = p.songChain.filterNot { it.id == entryId }
-            p.copy(songChain = cleaned, songMode = if (cleaned.isEmpty()) false else p.songMode)
+            withLegacyChainSynced(p.copy(songChain = cleaned, songMode = if (cleaned.isEmpty()) false else p.songMode))
         }
     }
 
     fun cycleSongEntryRepeats(entryId: String) {
         commitProjectChange("Répétitions morceau") { p ->
-            p.copy(
-                songChain = p.songChain.map {
-                    if (it.id == entryId) it.copy(repeats = SongTimelinePlanner.cycleRepeats(it.repeats)) else it
-                },
+            withLegacyChainSynced(
+                p.copy(
+                    songChain = p.songChain.map {
+                        if (it.id == entryId) it.copy(repeats = SongTimelinePlanner.cycleRepeats(it.repeats)) else it
+                    },
+                ),
             )
         }
     }
@@ -1189,14 +1307,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun moveSongEntry(fromIndex: Int, toIndex: Int) {
         commitProjectChange("Réorganiser arrangement") { p ->
             val moved = SongTimelinePlanner.moveEntry(p.songChain, fromIndex, toIndex)
-            p.copy(songChain = moved)
+            withLegacyChainSynced(p.copy(songChain = moved))
         }
     }
 
     fun duplicateSongEntry(entryId: String) {
         commitProjectChange("Dupliquer section") { p ->
             val duplicated = SongTimelinePlanner.duplicateEntry(p.songChain, entryId)
-            p.copy(songChain = duplicated)
+            withLegacyChainSynced(p.copy(songChain = duplicated))
         }
     }
 
@@ -1210,9 +1328,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
         if (generated.isEmpty()) return
         songRepeatCounter = 0
-        _uiState.update { it.copy(lastSongIndex = 0) }
+        _uiState.update { it.copy(lastSongIndex = 0, currentSongBar = 0) }
         commitProjectChange("Structure : ${preset.label}") { p ->
-            p.copy(songChain = generated, songMode = true)
+            withLegacyChainSynced(p.copy(songChain = generated, songMode = true))
         }
         val bars = SongTimelinePlanner.totalBars(generated, current.patterns)
         val steps = SongTimelinePlanner.totalSteps(generated, current.patterns)
@@ -1221,8 +1339,780 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleSongEntryStemMute(entryId: String, stem: SongStem) {
         commitProjectChange("Piste ${stem.label} section") { p ->
-            p.copy(songChain = SongTimelinePlanner.toggleStemMute(p.songChain, entryId, stem))
+            withLegacyChainSynced(p.copy(songChain = SongTimelinePlanner.toggleStemMute(p.songChain, entryId, stem)))
         }
+    }
+
+    private fun withLegacyChainSynced(project: ProjectState): ProjectState {
+        val prevArr = project.arrangement
+        val migrated = com.example.arranger.ArrangementState.fromLegacyProject(project)
+        val preserved = if (prevArr != null) {
+            migrated.copy(
+                key = prevArr.key,
+                loopRegion = prevArr.loopRegion.normalized(migrated.totalBars(minimumBars = 1)),
+                versions = prevArr.versions,
+                activeVersionId = prevArr.activeVersionId,
+                versionSnapshots = prevArr.versionSnapshots,
+            )
+        } else {
+            migrated
+        }
+        return project.copy(arrangement = preserved)
+    }
+
+    fun executeArrangerCommand(
+        command: com.example.arranger.ArrangerCommand,
+        recordUndo: Boolean = true,
+    ) {
+        val updated = synchronized(projectLock) {
+            val current = _uiState.value.project
+            val next = com.example.arranger.ArrangerCommandExecutor.execute(
+                currentProject = current,
+                command = command,
+                undoRedo = undoRedo,
+                recordUndo = recordUndo,
+            )
+            if (next == current) return
+            syncUndoStateLocked(next)
+            next
+        }
+        applyProjectToEngine(updated, reloadKit = false)
+        scheduleAutoSave(updated)
+    }
+
+    fun seekToSongBar(barIndex: Int) {
+        val proj = _uiState.value.project
+        val arr = proj.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(proj)
+        val totalBars = arr.totalBars(minimumBars = 1)
+        val safeBar = barIndex.coerceIn(0, totalBars - 1)
+        val targetSample = com.example.arranger.ArrangerClock.sampleIndexForBar(
+            barIndex = safeBar.toLong(),
+            sampleRate = audioEngine.currentSampleRate,
+            bpm = proj.bpm,
+            timeSignature = arr.timeSignature,
+        )
+        val sectionIdx = arr.sections.sortedBy { it.startBar }
+            .indexOfFirst { safeBar >= it.startBar && safeBar < it.endBar }
+            .coerceAtLeast(0)
+        _uiState.update { it.copy(currentSongBar = safeBar, lastSongIndex = sectionIdx) }
+        if (!proj.songMode) {
+            commitProjectChange("Mode Morceau", recordUndo = false) { p ->
+                p.copy(songMode = true, arrangement = arr)
+            }
+        }
+        audioEngine.seekToSongSample(targetSample)
+    }
+
+    fun toggleArrangerLoopRegion() {
+        val proj = _uiState.value.project
+        val arr = proj.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(proj)
+        val next = arr.loopRegion.copy(enabled = !arr.loopRegion.enabled)
+            .normalized(arr.totalBars(minimumBars = 1))
+        executeArrangerCommand(com.example.arranger.SetLoopRegionCommand(next))
+        audioEngine.setSongLoopRegion(next.enabled, next.startBar, next.endBar)
+    }
+
+    fun setArrangerLoopRegion(startBar: Int, endBar: Int) {
+        val proj = _uiState.value.project
+        val arr = proj.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(proj)
+        val next = com.example.arranger.ArrangerLoopRegion(
+            enabled = arr.loopRegion.enabled,
+            startBar = startBar,
+            endBar = endBar,
+        ).normalized(arr.totalBars(minimumBars = 1))
+        executeArrangerCommand(com.example.arranger.SetLoopRegionCommand(next), recordUndo = false)
+        audioEngine.setSongLoopRegion(next.enabled, next.startBar, next.endBar)
+    }
+
+    fun toggleArrangerTrackMute(trackId: String, muted: Boolean) {
+        executeArrangerCommand(com.example.arranger.SetTrackMuteCommand(trackId, muted))
+    }
+
+    // ---- LOT 3 : Édition timeline, Bibliothèque -> Arrangeur, Import WAV/MP3/MIDI, Sections & Allonger ----
+
+    fun dismissAudioBpmWarnings() {
+        _uiState.update { it.copy(audioBpmWarnings = emptyList()) }
+    }
+
+    fun cycleArrangerSnapMode() {
+        _uiState.update { it.copy(arrangerSnapMode = it.arrangerSnapMode.next()) }
+    }
+
+    fun selectArrangerBlock(blockId: String?) {
+        _uiState.update { it.copy(arrangerSelectedBlockId = blockId) }
+    }
+
+    fun dismissLinkedBlockChoice() {
+        _uiState.update { it.copy(pendingLinkedBlockChoiceId = null) }
+    }
+
+    private fun executeArrangerWithLegacySync(
+        command: com.example.arranger.ArrangerCommand,
+        recordUndo: Boolean = true,
+    ) {
+        val updated = synchronized(projectLock) {
+            val current = _uiState.value.project
+            val nextRaw = com.example.arranger.ArrangerCommandExecutor.execute(
+                currentProject = current,
+                command = command,
+                undoRedo = undoRedo,
+                recordUndo = recordUndo,
+            )
+            if (nextRaw == current) return
+            val syncedChain = nextRaw.arrangement?.toLegacySongChain() ?: nextRaw.songChain
+            val next = nextRaw.copy(songChain = syncedChain)
+            syncUndoStateLocked(next)
+            next
+        }
+        applyProjectToEngine(updated, reloadKit = false)
+        scheduleAutoSave(updated)
+    }
+
+    fun dropPatternOnTimeline(
+        patternId: String,
+        trackId: String? = null,
+        rawStep: Float? = null,
+    ) {
+        val ui = _uiState.value
+        val pat = ui.project.patterns.firstOrNull { it.id == patternId } ?: return
+        val arr = ui.project.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(ui.project)
+        val resolvedTrackId = trackId?.takeIf { id -> arr.tracks.any { it.id == id } }
+            ?: com.example.arranger.ArrangerEditor.targetTrackIdForDrop(arr, com.example.arranger.ArrangerTrackType.DRUMS)
+        val stepsPerBar = arr.stepsPerBar.coerceAtLeast(1)
+        val stepsPerBeat = arr.timeSignature.stepsPerBeat.coerceAtLeast(1)
+        val fallbackStep = (ui.currentSongBar.coerceAtLeast(0) * stepsPerBar).toFloat()
+        val snappedStart = com.example.arranger.ArrangerEditor.snapStep(
+            rawStep = rawStep ?: fallbackStep,
+            stepsPerBar = stepsPerBar,
+            stepsPerBeat = stepsPerBeat,
+            snapMode = ui.arrangerSnapMode,
+        )
+        val blockId = UUID.randomUUID().toString()
+        val block = com.example.arranger.ArrangerBlock(
+            id = blockId,
+            trackId = resolvedTrackId,
+            startStep = snappedStart,
+            lengthSteps = pat.safeLength.coerceAtLeast(stepsPerBeat),
+            content = com.example.arranger.ArrangerBlockContent.PatternBlock(
+                patternId = pat.id,
+                linkGroupId = pat.id,
+            ),
+        )
+        executeArrangerWithLegacySync(com.example.arranger.AddBlockCommand(block, "Déposer pattern : ${pat.name}"))
+        _uiState.update { it.copy(arrangerSelectedBlockId = blockId) }
+        _messages.tryEmit("Pattern « ${pat.name} » déposé mes. ${(snappedStart / stepsPerBar) + 1}.")
+    }
+
+    fun dropSampleOnTimeline(
+        sample: SampleItem,
+        trackId: String? = null,
+        rawStep: Float? = null,
+    ) {
+        val ui = _uiState.value
+        val arr = ui.project.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(ui.project)
+        val resolvedTrackId = trackId?.takeIf { id -> arr.tracks.any { it.id == id } }
+            ?: com.example.arranger.ArrangerEditor.targetTrackIdForDrop(arr, com.example.arranger.ArrangerTrackType.VOCAL_AUDIO)
+        val stepsPerBar = arr.stepsPerBar.coerceAtLeast(1)
+        val stepsPerBeat = arr.timeSignature.stepsPerBeat.coerceAtLeast(1)
+        val fallbackStep = (ui.currentSongBar.coerceAtLeast(0) * stepsPerBar).toFloat()
+        val snappedStart = com.example.arranger.ArrangerEditor.snapStep(
+            rawStep = rawStep ?: fallbackStep,
+            stepsPerBar = stepsPerBar,
+            stepsPerBeat = stepsPerBeat,
+            snapMode = ui.arrangerSnapMode,
+        )
+        val lenSteps = com.example.arranger.ArrangerImporter.computeSyncedAudioLengthSteps(
+            durationMs = sample.durationMs,
+            projectBpm = ui.project.bpm,
+            stepsPerBar = stepsPerBar,
+            stepsPerBeat = stepsPerBeat,
+        )
+        val blockId = UUID.randomUUID().toString()
+        val block = com.example.arranger.ArrangerBlock(
+            id = blockId,
+            trackId = resolvedTrackId,
+            startStep = snappedStart,
+            lengthSteps = lenSteps,
+            content = com.example.arranger.ArrangerBlockContent.AudioBlock(
+                sampleId = sample.id,
+                sourceBpm = sample.bpm,
+                durationMs = sample.durationMs,
+            ),
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (!arrangerSamplePcmCache.containsKey(sample.id)) {
+                    val pcm = sampleLibrary.loadSamplePcm(sample, audioEngine.currentSampleRate)
+                    if (pcm.isNotEmpty()) arrangerSamplePcmCache[sample.id] = pcm
+                }
+            }
+            withContext(Dispatchers.Main) {
+                executeArrangerWithLegacySync(
+                    com.example.arranger.AddBlockCommand(block, "Déposer prise audio : ${sample.name}"),
+                )
+                _uiState.update { it.copy(arrangerSelectedBlockId = blockId) }
+                _messages.tryEmit("Prise « ${sample.name} » placée (${lenSteps} pas).")
+            }
+        }
+    }
+
+    fun importAudioOrMidiToArranger(uri: Uri) {
+        val sr = audioEngine.currentSampleRate
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = runCatching {
+                app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                _messages.tryEmit("Impossible de lire le fichier sélectionné.")
+                return@launch
+            }
+            val displayName = AndroidAudioDecoder.queryDisplayName(app, uri)
+            val isMidi = displayName.endsWith(".mid", ignoreCase = true) ||
+                displayName.endsWith(".midi", ignoreCase = true) ||
+                (bytes.size >= 4 && String(bytes, 0, 4, Charsets.US_ASCII) == "MThd")
+
+            if (isMidi) {
+                val snap = _uiState.value
+                val arr = snap.project.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(snap.project)
+                val stepsPerBar = arr.stepsPerBar.coerceAtLeast(1)
+                val stepsPerBeat = arr.timeSignature.stepsPerBeat.coerceAtLeast(1)
+                val startStep = (snap.currentSongBar.coerceAtLeast(0) * stepsPerBar)
+                val cleanTitle = displayName.substringBeforeLast('.').ifBlank { "Import MIDI" }
+
+                com.example.arranger.ArrangerImporter.parseMidiForArranger(
+                    data = bytes,
+                    patternName = cleanTitle,
+                    stepsPerBar = stepsPerBar,
+                    stepsPerBeat = stepsPerBeat,
+                ).onSuccess { parsed ->
+                    withContext(Dispatchers.Main) {
+                        val addedBlocks = mutableListOf<com.example.arranger.ArrangerBlock>()
+                        val newPattern = parsed.drumPattern
+                        if (newPattern != null) {
+                            addedBlocks.add(
+                                com.example.arranger.ArrangerBlock(
+                                    id = UUID.randomUUID().toString(),
+                                    trackId = com.example.arranger.ArrangerEditor.targetTrackIdForDrop(arr, com.example.arranger.ArrangerTrackType.DRUMS),
+                                    startStep = startStep,
+                                    lengthSteps = parsed.totalSteps.coerceAtLeast(stepsPerBar),
+                                    content = com.example.arranger.ArrangerBlockContent.PatternBlock(
+                                        patternId = newPattern.id,
+                                        linkGroupId = newPattern.id,
+                                    ),
+                                ),
+                            )
+                        }
+                        if (parsed.bassNotes.isNotEmpty()) {
+                            addedBlocks.add(
+                                com.example.arranger.ArrangerBlock(
+                                    id = UUID.randomUUID().toString(),
+                                    trackId = com.example.arranger.ArrangerEditor.targetTrackIdForDrop(arr, com.example.arranger.ArrangerTrackType.BASS),
+                                    startStep = startStep,
+                                    lengthSteps = parsed.totalSteps.coerceAtLeast(stepsPerBar),
+                                    content = com.example.arranger.ArrangerBlockContent.MidiBlock(
+                                        notes = parsed.bassNotes,
+                                        targetTrackType = com.example.arranger.ArrangerTrackType.BASS,
+                                    ),
+                                ),
+                            )
+                        }
+                        if (parsed.synthNotes.isNotEmpty()) {
+                            addedBlocks.add(
+                                com.example.arranger.ArrangerBlock(
+                                    id = UUID.randomUUID().toString(),
+                                    trackId = com.example.arranger.ArrangerEditor.targetTrackIdForDrop(arr, com.example.arranger.ArrangerTrackType.SYNTH),
+                                    startStep = startStep,
+                                    lengthSteps = parsed.totalSteps.coerceAtLeast(stepsPerBar),
+                                    content = com.example.arranger.ArrangerBlockContent.MidiBlock(
+                                        notes = parsed.synthNotes,
+                                        targetTrackType = com.example.arranger.ArrangerTrackType.SYNTH,
+                                    ),
+                                ),
+                            )
+                        }
+                        if (addedBlocks.isEmpty()) {
+                            _messages.tryEmit("Fichier MIDI valide mais aucune note détectée.")
+                            return@withContext
+                        }
+                        val cmd = object : com.example.arranger.ArrangerCommand {
+                            override val label: String = "Importer MIDI : $cleanTitle"
+                            override fun apply(project: ProjectState): ProjectState {
+                                val baseArr = project.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(project)
+                                val nextPatterns = if (newPattern != null) {
+                                    project.patterns + newPattern.copy(orderIndex = project.patterns.size)
+                                } else project.patterns
+                                return project.copy(
+                                    patterns = nextPatterns,
+                                    arrangement = baseArr.copy(
+                                        blocks = baseArr.blocks + addedBlocks,
+                                        updatedAtMs = System.currentTimeMillis(),
+                                    ),
+                                )
+                            }
+                        }
+                        executeArrangerWithLegacySync(cmd)
+                        _uiState.update { it.copy(arrangerSelectedBlockId = addedBlocks.first().id) }
+                        _messages.tryEmit(
+                            "MIDI « $cleanTitle » importé (${addedBlocks.size} bloc(s), calé sur ${snap.project.bpm} BPM).",
+                        )
+                    }
+                }.onFailure { err ->
+                    _messages.tryEmit("Import MIDI impossible : ${err.localizedMessage ?: "format invalide"}")
+                }
+            } else {
+                _uiState.update { it.copy(isLibraryBusy = true) }
+                runCatching {
+                    val decoded = AndroidAudioDecoder.decodeFromUri(app, uri, sr)
+                    val cat = AudioSampleProcessor.guessCategory(decoded.name)
+                    val guessedBpm = com.example.arranger.ArrangerImporter.inferBpmFromName(decoded.name)
+                    val savedItem = sampleLibrary.saveSamplePcm(
+                        name = decoded.name,
+                        pcm = decoded.pcmMono,
+                        sampleRate = decoded.sampleRate,
+                        category = cat,
+                        source = SampleSource.LOCAL_IMPORT,
+                        license = SampleLicense.USER_OWNED,
+                        bpm = guessedBpm,
+                    )
+                    arrangerSamplePcmCache[savedItem.id] = decoded.pcmMono
+                    savedItem
+                }.onSuccess { savedItem ->
+                    _uiState.update { it.copy(isLibraryBusy = false) }
+                    withContext(Dispatchers.Main) {
+                        dropSampleOnTimeline(savedItem)
+                    }
+                }.onFailure { err ->
+                    _uiState.update { it.copy(isLibraryBusy = false) }
+                    _messages.tryEmit("Import audio impossible : ${err.localizedMessage ?: "WAV/MP3 requis"}")
+                }
+            }
+        }
+    }
+
+    fun moveArrangerBlock(blockId: String, targetTrackId: String, rawStep: Float) {
+        val ui = _uiState.value
+        val arr = ui.project.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(ui.project)
+        val stepsPerBar = arr.stepsPerBar.coerceAtLeast(1)
+        val stepsPerBeat = arr.timeSignature.stepsPerBeat.coerceAtLeast(1)
+        val snappedStart = com.example.arranger.ArrangerEditor.snapStep(
+            rawStep = rawStep,
+            stepsPerBar = stepsPerBar,
+            stepsPerBeat = stepsPerBeat,
+            snapMode = ui.arrangerSnapMode,
+        )
+        executeArrangerWithLegacySync(
+            com.example.arranger.MoveBlockCommand(blockId, targetTrackId, snappedStart),
+        )
+        _uiState.update { it.copy(arrangerSelectedBlockId = blockId) }
+    }
+
+    fun resizeArrangerBlock(blockId: String, rawLengthSteps: Float) {
+        val ui = _uiState.value
+        val arr = ui.project.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(ui.project)
+        val stepsPerBar = arr.stepsPerBar.coerceAtLeast(1)
+        val stepsPerBeat = arr.timeSignature.stepsPerBeat.coerceAtLeast(1)
+        val snappedLen = com.example.arranger.ArrangerEditor.snapLength(
+            rawLength = rawLengthSteps,
+            stepsPerBar = stepsPerBar,
+            stepsPerBeat = stepsPerBeat,
+            snapMode = ui.arrangerSnapMode,
+        )
+        executeArrangerWithLegacySync(
+            com.example.arranger.ResizeBlockCommand(blockId, snappedLen),
+        )
+    }
+
+    fun copyArrangerBlock(blockId: String) {
+        val arr = _uiState.value.project.arrangement
+            ?: com.example.arranger.ArrangementState.fromLegacyProject(_uiState.value.project)
+        val blk = arr.blocks.firstOrNull { it.id == blockId } ?: return
+        _uiState.update { it.copy(arrangerCopiedBlock = blk, arrangerSelectedBlockId = blockId) }
+        _messages.tryEmit("Bloc copié dans le presse-papiers de l'Arrangeur.")
+    }
+
+    fun pasteArrangerBlock(trackId: String? = null, rawStep: Float? = null) {
+        val ui = _uiState.value
+        val src = ui.arrangerCopiedBlock ?: return
+        val arr = ui.project.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(ui.project)
+        val stepsPerBar = arr.stepsPerBar.coerceAtLeast(1)
+        val stepsPerBeat = arr.timeSignature.stepsPerBeat.coerceAtLeast(1)
+        val targetStart = com.example.arranger.ArrangerEditor.snapStep(
+            rawStep = rawStep ?: (ui.currentSongBar.coerceAtLeast(0) * stepsPerBar).toFloat(),
+            stepsPerBar = stepsPerBar,
+            stepsPerBeat = stepsPerBeat,
+            snapMode = ui.arrangerSnapMode,
+        )
+        val newId = UUID.randomUUID().toString()
+        executeArrangerWithLegacySync(
+            com.example.arranger.PasteBlockCommand(
+                sourceBlock = src,
+                targetTrackId = trackId ?: src.trackId,
+                targetStartStep = targetStart,
+                linked = true,
+                newBlockId = newId,
+            ),
+        )
+        _uiState.update { it.copy(arrangerSelectedBlockId = newId) }
+    }
+
+    fun duplicateArrangerBlock(blockId: String, linked: Boolean = true) {
+        val newId = UUID.randomUUID().toString()
+        executeArrangerWithLegacySync(
+            com.example.arranger.DuplicateBlockCommand(
+                blockId = blockId,
+                linked = linked,
+                newBlockId = newId,
+            ),
+        )
+        _uiState.update { it.copy(arrangerSelectedBlockId = newId) }
+    }
+
+    fun splitArrangerBlock(blockId: String, explicitSplitStep: Int? = null) {
+        val ui = _uiState.value
+        val arr = ui.project.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(ui.project)
+        val blk = arr.blocks.firstOrNull { it.id == blockId } ?: return
+        val stepsPerBar = arr.stepsPerBar.coerceAtLeast(1)
+        val playheadStep = ui.currentSongBar.coerceAtLeast(0) * stepsPerBar
+        val candidate = explicitSplitStep ?: if (playheadStep > blk.startStep && playheadStep < blk.endStep) {
+            playheadStep
+        } else {
+            blk.startStep + (blk.lengthSteps / 2)
+        }
+        if (candidate <= blk.startStep || candidate >= blk.endStep) {
+            _messages.tryEmit("Bloc trop court pour être coupé.")
+            return
+        }
+        val rightId = UUID.randomUUID().toString()
+        executeArrangerWithLegacySync(
+            com.example.arranger.SplitBlockCommand(blockId, candidate, rightId),
+        )
+        _uiState.update { it.copy(arrangerSelectedBlockId = rightId) }
+    }
+
+    fun toggleArrangerBlockMute(blockId: String) {
+        executeArrangerWithLegacySync(com.example.arranger.ToggleBlockMuteCommand(blockId))
+    }
+
+    fun deleteArrangerBlock(blockId: String) {
+        executeArrangerWithLegacySync(com.example.arranger.DeleteBlockCommand(blockId))
+        _uiState.update {
+            if (it.arrangerSelectedBlockId == blockId) it.copy(arrangerSelectedBlockId = null) else it
+        }
+    }
+
+    fun addArrangerSection(
+        name: String,
+        type: com.example.arranger.ArrangerSectionType,
+        lengthBars: Int = type.defaultBars,
+    ) {
+        val arr = _uiState.value.project.arrangement
+            ?: com.example.arranger.ArrangementState.fromLegacyProject(_uiState.value.project)
+        val endBar = arr.sections.maxOfOrNull { it.endBar } ?: 0
+        val cleanName = name.trim().ifBlank { type.label }
+        val section = com.example.arranger.ArrangerSection(
+            id = UUID.randomUUID().toString(),
+            name = cleanName,
+            type = type,
+            startBar = endBar,
+            lengthBars = lengthBars.coerceIn(1, 64),
+        )
+        executeArrangerWithLegacySync(com.example.arranger.AddSectionCommand(section))
+    }
+
+    fun renameArrangerSection(
+        sectionId: String,
+        newName: String,
+        newType: com.example.arranger.ArrangerSectionType,
+    ) {
+        executeArrangerWithLegacySync(com.example.arranger.RenameSectionCommand(sectionId, newName, newType))
+    }
+
+    fun duplicateArrangerSection(sectionId: String) {
+        executeArrangerWithLegacySync(com.example.arranger.DuplicateSectionWithContentCommand(sectionId))
+    }
+
+    fun deleteArrangerSection(sectionId: String) {
+        val arr = _uiState.value.project.arrangement
+            ?: com.example.arranger.ArrangementState.fromLegacyProject(_uiState.value.project)
+        if (arr.sections.size <= 1) {
+            _messages.tryEmit("Au moins une section doit rester dans l'arrangement.")
+            return
+        }
+        executeArrangerWithLegacySync(com.example.arranger.DeleteSectionWithContentCommand(sectionId))
+    }
+
+    fun moveArrangerSection(sectionId: String, targetIndex: Int) {
+        executeArrangerWithLegacySync(com.example.arranger.MoveSectionWithContentCommand(sectionId, targetIndex))
+    }
+
+    fun insertArrangerBars(atBar: Int, countBars: Int) {
+        if (countBars <= 0) return
+        executeArrangerWithLegacySync(com.example.arranger.InsertBarsCommand(atBar.coerceAtLeast(0), countBars))
+        _messages.tryEmit("$countBars mesure(s) insérée(s) à la mesure ${atBar + 1}.")
+    }
+
+    fun doubleArrangerSection(sectionId: String) {
+        executeArrangerWithLegacySync(com.example.arranger.DoubleSectionCommand(sectionId))
+    }
+
+    fun setArrangerSectionLengthBars(sectionId: String, targetBars: Int) {
+        executeArrangerWithLegacySync(com.example.arranger.SetSectionLengthBarsCommand(sectionId, targetBars))
+    }
+
+    fun onTapArrangerBlock(blockId: String) {
+        val arr = _uiState.value.project.arrangement
+            ?: com.example.arranger.ArrangementState.fromLegacyProject(_uiState.value.project)
+        _uiState.update { it.copy(arrangerSelectedBlockId = blockId) }
+        val blk = arr.blocks.firstOrNull { it.id == blockId } ?: return
+        if (blk.content is com.example.arranger.ArrangerBlockContent.PatternBlock &&
+            com.example.arranger.ArrangerEditor.isLinkedCopy(arr, blockId)
+        ) {
+            _uiState.update { it.copy(pendingLinkedBlockChoiceId = blockId) }
+        } else {
+            openArrangerBlockInStudio(blockId, editAllCopies = true)
+        }
+    }
+
+    fun openArrangerBlockInStudio(blockId: String, editAllCopies: Boolean) {
+        _uiState.update { it.copy(pendingLinkedBlockChoiceId = null, arrangerSelectedBlockId = blockId) }
+        val proj = _uiState.value.project
+        val arr = proj.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(proj)
+        val blk = arr.blocks.firstOrNull { it.id == blockId } ?: return
+        val trkType = arr.tracks.firstOrNull { it.id == blk.trackId }?.type
+            ?: com.example.arranger.ArrangerTrackType.DRUMS
+
+        if (!editAllCopies && blk.content is com.example.arranger.ArrangerBlockContent.PatternBlock) {
+            executeArrangerWithLegacySync(com.example.arranger.MakeBlockUniqueCommand(blockId))
+            _messages.tryEmit("Copie rendue unique — les autres occurrences restent inchangées.")
+        } else if (blk.content is com.example.arranger.ArrangerBlockContent.PatternBlock) {
+            val patId = blk.content.patternId
+            if (proj.patterns.any { it.id == patId } && proj.activePatternId != patId) {
+                selectPattern(patId)
+            }
+        }
+
+        val targetDest = when {
+            blk.content is com.example.arranger.ArrangerBlockContent.AudioBlock -> StudioDestination.LIBRARY
+            trkType == com.example.arranger.ArrangerTrackType.DRUMS -> StudioDestination.SEQUENCER
+            trkType == com.example.arranger.ArrangerTrackType.BASS -> StudioDestination.BASS
+            trkType == com.example.arranger.ArrangerTrackType.SYNTH -> StudioDestination.SYNTH
+            trkType == com.example.arranger.ArrangerTrackType.FX -> StudioDestination.MIXER_FX
+            else -> StudioDestination.LIBRARY
+        }
+        navigate(targetDest)
+    }
+
+    // ---- LOT 4 : Construire vite (Templates, Boucle -> Morceau, Transitions, Automation, IA) ----
+
+    fun applyArrangerTemplate(templateId: com.example.arranger.SongStructureTemplateId, updateBpm: Boolean = false) {
+        val template = com.example.arranger.ArrangerStructureTemplates.getTemplate(templateId)
+        executeArrangerWithLegacySync(com.example.arranger.ApplyStructureTemplateCommand(template, updateBpm))
+        refreshArrangerTransitions()
+        _messages.tryEmit("Structure « ${template.id.label} » appliquée.")
+    }
+
+    fun requestLoopToSongPlan() {
+        val proposal = com.example.arranger.LoopToSongPlanner.planFromCurrentLoop(_uiState.value.project)
+        _uiState.update { it.copy(pendingLoopToSongProposal = proposal) }
+    }
+
+    fun confirmLoopToSongPlan() {
+        val proposal = _uiState.value.pendingLoopToSongProposal ?: return
+        executeArrangerWithLegacySync(proposal.command)
+        _uiState.update { it.copy(pendingLoopToSongProposal = null) }
+        refreshArrangerTransitions()
+        _messages.tryEmit("Morceau complet généré avec succès !")
+    }
+
+    fun dismissLoopToSongPlan() {
+        _uiState.update { it.copy(pendingLoopToSongProposal = null) }
+    }
+
+    fun refreshArrangerTransitions() {
+        val suggestions = com.example.arranger.ArrangerTransitions.analyzeSuggestions(_uiState.value.project)
+        _uiState.update { it.copy(arrangerTransitions = suggestions) }
+    }
+
+    fun toggleArrangerTransitionsPanel() {
+        val next = !_uiState.value.showArrangerTransitionsPanel
+        if (next) refreshArrangerTransitions()
+        _uiState.update { it.copy(showArrangerTransitionsPanel = next) }
+    }
+
+    fun applyArrangerTransition(suggestionId: String) {
+        val suggestion = _uiState.value.arrangerTransitions.firstOrNull { it.id == suggestionId } ?: return
+        executeArrangerWithLegacySync(suggestion.command)
+        refreshArrangerTransitions()
+        _messages.tryEmit("Transition « ${suggestion.title} » ajoutée.")
+    }
+
+    fun applyAllArrangerTransitions() {
+        val unapplied = _uiState.value.arrangerTransitions.filterNot { it.isApplied }
+        if (unapplied.isEmpty()) return
+        unapplied.forEach { executeArrangerWithLegacySync(it.command) }
+        refreshArrangerTransitions()
+        _messages.tryEmit("${unapplied.size} transition(s) ajoutée(s).")
+    }
+
+    fun toggleArrangerAutomationMode() {
+        _uiState.update { it.copy(arrangerAutomationMode = !it.arrangerAutomationMode) }
+    }
+
+    fun setArrangerActiveAutomationTarget(target: com.example.arranger.ArrangerAutomationTarget) {
+        _uiState.update { it.copy(arrangerActiveAutomationTarget = target) }
+    }
+
+    fun setArrangerActiveAutomationTrackId(trackId: String?) {
+        _uiState.update { it.copy(arrangerActiveAutomationTrackId = trackId) }
+    }
+
+    fun commitArrangerAutomationStroke(
+        trackId: String,
+        target: com.example.arranger.ArrangerAutomationTarget,
+        rawPoints: List<com.example.arranger.AutomationPoint>,
+    ) {
+        if (rawPoints.isEmpty()) return
+        val downsampled = com.example.arranger.ArrangerAutomation.downsamplePoints(rawPoints, minStepDistance = 1)
+        executeArrangerWithLegacySync(
+            com.example.arranger.SetAutomationPointsCommand(trackId, target, downsampled),
+        )
+    }
+
+    fun clearArrangerAutomationLane(laneId: String) {
+        executeArrangerWithLegacySync(com.example.arranger.ClearAutomationLaneCommand(laneId))
+    }
+
+    fun setAiArrangementQueryText(text: String) {
+        _uiState.update { it.copy(aiArrangementQueryText = text) }
+    }
+
+    fun openAiArrangementDialog() {
+        _uiState.update { it.copy(showAiArrangementDialog = true, pendingAiArrangementProposal = null) }
+    }
+
+    fun dismissAiArrangementDialog() {
+        _uiState.update { it.copy(showAiArrangementDialog = false, pendingAiArrangementProposal = null) }
+    }
+
+    fun planAiArrangementCommand(queryText: String? = null) {
+        val q = queryText ?: _uiState.value.aiArrangementQueryText
+        if (q.isBlank()) return
+        val proposal = com.example.arranger.ArrangerAiPlanner.planCommand(_uiState.value.project, q)
+        _uiState.update { it.copy(pendingAiArrangementProposal = proposal) }
+    }
+
+    fun confirmAiArrangementProposal() {
+        val proposal = _uiState.value.pendingAiArrangementProposal ?: return
+        executeArrangerWithLegacySync(proposal.command)
+        _uiState.update { it.copy(pendingAiArrangementProposal = null, showAiArrangementDialog = false, aiArrangementQueryText = "") }
+        refreshArrangerTransitions()
+        _messages.tryEmit("Commande IA appliquée : ${proposal.summary}")
+    }
+
+    // ---- LOT 5 : Mixer par piste, mute par section, versions (A/B) & export unifié ----
+
+    fun toggleArrangerMixerPanel() {
+        _uiState.update { it.copy(showArrangerMixerPanel = !it.showArrangerMixerPanel) }
+    }
+
+    fun openArrangerExportDialog() {
+        _uiState.update { it.copy(showArrangerExportDialog = true) }
+    }
+
+    fun dismissArrangerExportDialog() {
+        _uiState.update { it.copy(showArrangerExportDialog = false) }
+    }
+
+    fun updateArrangerTrackMix(
+        trackId: String,
+        label: String = "Mix piste",
+        transform: (com.example.arranger.ArrangerTrack) -> com.example.arranger.ArrangerTrack,
+    ) {
+        executeArrangerWithLegacySync(
+            com.example.arranger.UpdateTrackMixCommand(trackId, label, transform),
+        )
+    }
+
+    fun toggleArrangerTrackSolo(trackId: String) {
+        executeArrangerWithLegacySync(com.example.arranger.ToggleTrackSoloCommand(trackId))
+    }
+
+    fun toggleArrangerSectionTrackMute(sectionId: String, trackId: String) {
+        executeArrangerWithLegacySync(
+            com.example.arranger.ToggleSectionTrackMuteCommand(sectionId, trackId),
+        )
+    }
+
+    fun resetArrangerMixer() {
+        executeArrangerWithLegacySync(com.example.arranger.ResetArrangerMixerCommand())
+        _messages.tryEmit("Mixeur de l'Arrangeur réinitialisé.")
+    }
+
+    fun createArrangerVersion(customLabel: String? = null, cloneCurrent: Boolean = true) {
+        executeArrangerWithLegacySync(
+            com.example.arranger.CreateVersionCommand(customLabel = customLabel, cloneCurrent = cloneCurrent),
+        )
+        val arr = _uiState.value.project.effectiveArrangement()
+        val activeLabel = arr.versionSnapshots.firstOrNull { it.id == arr.activeVersionId }?.label ?: "Nouvelle version"
+        _messages.tryEmit("« $activeLabel » créée pour comparaison.")
+    }
+
+    fun switchArrangerVersion(versionId: String) {
+        executeArrangerWithLegacySync(com.example.arranger.SwitchVersionCommand(versionId))
+        val arr = _uiState.value.project.effectiveArrangement()
+        val activeLabel = arr.versionSnapshots.firstOrNull { it.id == arr.activeVersionId }?.label ?: "Version"
+        _messages.tryEmit("Version active : $activeLabel")
+    }
+
+    fun renameArrangerVersion(versionId: String, newLabel: String) {
+        executeArrangerWithLegacySync(com.example.arranger.RenameVersionCommand(versionId, newLabel))
+    }
+
+    fun deleteArrangerVersion(versionId: String) {
+        val arr = _uiState.value.project.effectiveArrangement()
+        if (arr.versionSnapshots.size <= 1) {
+            _messages.tryEmit("Au moins une version doit rester active.")
+            return
+        }
+        executeArrangerWithLegacySync(com.example.arranger.DeleteVersionCommand(versionId))
+    }
+
+    fun restoreRecoveryCheckpoint() {
+        val candidate = _uiState.value.recoveryCandidate ?: return
+        viewModelScope.launch {
+            val decoded = ProjectJsonCodec.decode(candidate.projectJson).getOrNull()
+            if (decoded == null) {
+                withContext(Dispatchers.IO) { recoveryStore.clearCheckpoint() }
+                _uiState.update { it.copy(recoveryCandidate = null) }
+                _messages.tryEmit("Instantané de récupération illisible.")
+                return@launch
+            }
+            val restored = if (candidate.projectId.isNotBlank()) decoded.copy(id = candidate.projectId) else decoded
+            synchronized(projectLock) {
+                undoRedo.clear()
+                syncUndoStateLocked(restored)
+            }
+            applyProjectToEngine(restored, reloadKit = true)
+            restoreCustomPadSamplesFromLibrary(restored.pads)
+            withContext(Dispatchers.IO) {
+                repository.saveProject(restored)
+                recoveryStore.clearCheckpoint()
+            }
+            _uiState.update {
+                it.copy(
+                    recoveryCandidate = null,
+                    lastAutoSaveMs = System.currentTimeMillis(),
+                )
+            }
+            _messages.tryEmit("Session « ${restored.name} » restaurée après arrêt.")
+        }
+    }
+
+    fun dismissRecoveryCheckpoint() {
+        viewModelScope.launch(Dispatchers.IO) {
+            recoveryStore.clearCheckpoint()
+        }
+        _uiState.update { it.copy(recoveryCandidate = null) }
     }
 
     fun jumpToSongEntry(index: Int) {
@@ -1231,12 +2121,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (sorted.isEmpty()) return
         val safeIdx = index.coerceIn(0, sorted.lastIndex)
         val entry = sorted[safeIdx]
+        val arr = proj.arrangement ?: com.example.arranger.ArrangementState.fromLegacyProject(proj)
+        val targetBar = arr.sections.sortedBy { it.startBar }.getOrNull(safeIdx)?.startBar ?: 0
         songRepeatCounter = 0
-        _uiState.update { it.copy(lastSongIndex = safeIdx) }
+        _uiState.update { it.copy(lastSongIndex = safeIdx, currentSongBar = targetBar) }
         val targetPatId = if (proj.patterns.any { it.id == entry.patternId }) entry.patternId else proj.activePatternId
         commitProjectChange("Section ${safeIdx + 1}", recordUndo = false) { p ->
-            p.copy(songMode = true, activePatternId = targetPatId)
+            p.copy(songMode = true, activePatternId = targetPatId, arrangement = arr)
         }
+        val targetSample = com.example.arranger.ArrangerClock.sampleIndexForBar(
+            barIndex = targetBar.toLong(),
+            sampleRate = audioEngine.currentSampleRate,
+            bpm = proj.bpm,
+            timeSignature = arr.timeSignature,
+        )
+        audioEngine.seekToSongSample(targetSample)
         if (!audioStats.value.isPlaying) {
             audioEngine.setPlaying(true, withCountIn = false)
         }
@@ -1244,9 +2143,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearSongChain() {
         songRepeatCounter = 0
-        _uiState.update { it.copy(lastSongIndex = 0) }
+        _uiState.update { it.copy(lastSongIndex = 0, currentSongBar = 0) }
         commitProjectChange("Chaîne Morceau vidée") { p ->
-            p.copy(songChain = emptyList(), songMode = false)
+            withLegacyChainSynced(p.copy(songChain = emptyList(), songMode = false))
         }
     }
 
@@ -1288,7 +2187,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 undoRedo.clear()
                 syncUndoStateLocked(loaded)
             }
-            _uiState.update { it.copy(pendingAiPlan = null, lastAppliedAiPlan = null) }
+            _uiState.update { it.copy(pendingAiPlan = null, lastAppliedAiPlan = null, audioBpmWarnings = emptyList(), arrangerSelectedBlockId = null) }
+            preloadArrangerAudioSamples(loaded)
             applyProjectToEngine(loaded, reloadKit = true)
             restoreCustomPadSamplesFromLibrary(loaded.pads)
             _messages.tryEmit("Projet « ${loaded.name} » chargé")
@@ -3635,8 +4535,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         stem: ExportStem,
         scope: ExportScope,
         repeatCount: Int,
+        includeTail: Boolean = true,
     ) {
         val snapshot = _uiState.value.project
+        val clipCache = arrangerSamplePcmCache.toMap()
         _uiState.update { it.copy(isExporting = true, exportProgress = 0f, lastExportSummary = null) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -3651,6 +4553,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         scope = scope,
                         repeatCount = repeatCount,
                         customPadSamples = customPadSamples,
+                        includeTail = includeTail,
+                        audioPcmBySampleId = clipCache,
                         onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p) } },
                     )
                 } ?: error("Impossible d'ouvrir le fichier de destination.")
@@ -3673,8 +4577,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         bitDepth: WavBitDepth,
         scope: ExportScope,
         repeatCount: Int,
+        includeTail: Boolean = true,
     ) {
         val snapshot = _uiState.value.project
+        val clipCache = arrangerSamplePcmCache.toMap()
         _uiState.update { it.copy(isExporting = true, exportProgress = 0f, lastExportSummary = null) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -3689,6 +4595,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         scope = scope,
                         repeatCount = repeatCount,
                         customPadSamples = customPadSamples,
+                        includeTail = includeTail,
+                        audioPcmBySampleId = clipCache,
                         onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p) } },
                     )
                 } ?: error("Impossible d'ouvrir l'archive ZIP de destination.")
@@ -3701,6 +4609,159 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }.onFailure { err ->
                 val msg = "Échec export stems ZIP : ${err.localizedMessage ?: "erreur d'écriture"}"
                 AppErrorLog.error("export", msg, err)
+                _uiState.update { it.copy(isExporting = false, lastExportSummary = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun exportArrangerAudio(
+        uri: Uri,
+        formatId: String,
+        stem: com.example.export.ArrangerExportStem,
+        bitDepth: WavBitDepth = WavBitDepth.PCM_16,
+        exactDuration: Boolean = true,
+    ) {
+        val snapshot = _uiState.value.project
+        val clipCache = arrangerSamplePcmCache.toMap()
+        val sr = audioEngine.currentSampleRate
+        _uiState.update { it.copy(isExporting = true, exportProgress = 0f, lastExportSummary = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val customPadSamples = audioEngine.getCustomPadSamplesSnapshot()
+                when (formatId.lowercase()) {
+                    "flac" -> {
+                        val (pcm16, renderRes) = WavEncoder.renderArrangementPcm16(
+                            project = snapshot,
+                            sampleRate = sr,
+                            stem = stem,
+                            scope = ExportScope.FULL_SONG,
+                            customPadSamples = customPadSamples,
+                            includeTail = !exactDuration,
+                            audioPcmBySampleId = clipCache,
+                            onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p * 0.7f) } },
+                        )
+                        val flacBytes = app.contentResolver.openOutputStream(uri)?.use { out ->
+                            com.example.export.FlacEncoder.encodePcm16Stereo(
+                                interleavedPcm = pcm16,
+                                sampleRate = sr,
+                                output = out,
+                                onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = 0.7f + p * 0.3f) } },
+                            )
+                        } ?: error("Impossible d'ouvrir le fichier FLAC.")
+                        Triple(flacBytes, renderRes.durationSec, "FLAC (${stem.label})")
+                    }
+                    "aac" -> {
+                        val (pcm16, renderRes) = WavEncoder.renderArrangementPcm16(
+                            project = snapshot,
+                            sampleRate = sr,
+                            stem = stem,
+                            scope = ExportScope.FULL_SONG,
+                            customPadSamples = customPadSamples,
+                            includeTail = !exactDuration,
+                            audioPcmBySampleId = clipCache,
+                            onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p * 0.7f) } },
+                        )
+                        val aacBytes = app.contentResolver.openOutputStream(uri)?.use { out ->
+                            com.example.export.AndroidAacEncoder.encodePcm16StereoToM4a(
+                                context = app,
+                                interleavedPcm = pcm16,
+                                sampleRate = sr,
+                                output = out,
+                                onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = 0.7f + p * 0.3f) } },
+                            )
+                        } ?: error("Impossible d'ouvrir le fichier AAC (.m4a).")
+                        Triple(aacBytes, renderRes.durationSec, "AAC .m4a (${stem.label})")
+                    }
+                    else -> {
+                        val res = app.contentResolver.openOutputStream(uri)?.use { out ->
+                            WavEncoder.renderProjectToWav(
+                                project = snapshot,
+                                output = out,
+                                sampleRate = sr,
+                                bitDepth = bitDepth,
+                                stem = ExportStem.MASTER,
+                                scope = ExportScope.FULL_SONG,
+                                customPadSamples = customPadSamples,
+                                includeTail = !exactDuration,
+                                audioPcmBySampleId = clipCache,
+                                arrangerStem = stem,
+                                onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p) } },
+                            )
+                        } ?: error("Impossible d'ouvrir le fichier WAV.")
+                        Triple(res.bytesWritten, res.durationSec, "WAV ${bitDepth.bits}-bit (${stem.label})")
+                    }
+                }
+            }.onSuccess { (bytes, durSec, label) ->
+                val kb = (bytes / 1024L).coerceAtLeast(1L)
+                val durStr = String.format(java.util.Locale.FRANCE, "%.1f s", durSec)
+                val summary = "$label exporté : $durStr, $kb Ko."
+                _uiState.update { it.copy(isExporting = false, exportProgress = 1f, lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                val msg = "Échec export audio : ${err.localizedMessage ?: "erreur"}"
+                AppErrorLog.error("export", msg, err)
+                _uiState.update { it.copy(isExporting = false, lastExportSummary = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun exportArrangerStemsZip(
+        uri: Uri,
+        bitDepth: WavBitDepth = WavBitDepth.PCM_16,
+        exactDuration: Boolean = true,
+    ) {
+        val snapshot = _uiState.value.project
+        val clipCache = arrangerSamplePcmCache.toMap()
+        _uiState.update { it.copy(isExporting = true, exportProgress = 0f, lastExportSummary = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val customPadSamples = audioEngine.getCustomPadSamplesSnapshot()
+                app.contentResolver.openOutputStream(uri)?.use { out ->
+                    WavEncoder.renderArrangerStemsZip(
+                        project = snapshot,
+                        output = out,
+                        baseName = snapshot.name,
+                        sampleRate = audioEngine.currentSampleRate,
+                        bitDepth = bitDepth,
+                        customPadSamples = customPadSamples,
+                        includeTail = !exactDuration,
+                        audioPcmBySampleId = clipCache,
+                        onProgress = { p -> _uiState.update { st -> st.copy(exportProgress = p) } },
+                    )
+                } ?: error("Impossible d'ouvrir l'archive ZIP de destination.")
+            }.onSuccess { (bytesTotal, durationSec) ->
+                val kb = (bytesTotal / 1024L).coerceAtLeast(1L)
+                val durStr = String.format(java.util.Locale.FRANCE, "%.1f s", durationSec)
+                val summary = "Toutes les pistes (${com.example.export.ArrangerExportStem.entries.size} WAV) exportées en ZIP : $durStr, $kb Ko."
+                _uiState.update { it.copy(isExporting = false, exportProgress = 1f, lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                val msg = "Échec export pistes séparées : ${err.localizedMessage ?: "erreur"}"
+                AppErrorLog.error("export", msg, err)
+                _uiState.update { it.copy(isExporting = false, lastExportSummary = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun exportArrangerMidi(uri: Uri) {
+        val snapshot = _uiState.value.project
+        _uiState.update { it.copy(isExporting = true, exportProgress = 0.2f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bytes = MidiFileCodec.encodeArrangement(snapshot)
+                require(bytes.isNotEmpty()) { "Aucun événement MIDI à exporter." }
+                app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: error("Impossible d'ouvrir le fichier MIDI.")
+                bytes.size
+            }.onSuccess { size ->
+                val summary = "MIDI arrangement complet exporté (${size} octets, marqueurs de sections + toutes pistes)."
+                _uiState.update { it.copy(isExporting = false, exportProgress = 1f, lastExportSummary = summary) }
+                _messages.tryEmit(summary)
+            }.onFailure { err ->
+                val msg = "Échec export MIDI arrangement : ${err.localizedMessage ?: "erreur"}"
                 _uiState.update { it.copy(isExporting = false, lastExportSummary = msg) }
                 _messages.tryEmit(msg)
             }

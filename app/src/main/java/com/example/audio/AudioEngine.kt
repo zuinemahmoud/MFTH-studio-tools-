@@ -74,5 +74,13 @@ interface AudioEngine {
     /** Position exacte actuelle en pas (utile pour l'enregistrement live / quantification / tête de lecture en phase draw). */
     fun exactStepPosition(): Double
 
+    // ---- Module Arrangeur (timeline native sample-accurate) ----
+    fun updateArrangement(snapshot: com.example.arranger.ArrangerRuntimeSnapshot?) {}
+    fun setSongPlaybackMode(enabled: Boolean) {}
+    fun seekToSongSample(sampleFrame: Long) {}
+    fun setSongLoopRegion(enabled: Boolean, startBar: Int, endBar: Int) {}
+    fun exactSongSamplePosition(): Long = 0L
+    fun exactSongBarIndex(): Int = 0
+
     fun release()
 }

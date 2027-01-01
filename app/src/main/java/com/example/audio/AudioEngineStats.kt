@@ -43,4 +43,7 @@ data class AudioEngineStats(
     val cpuPeakPercent: Float = 0f,
     val bufferCapacityFrames: Int = 0,
     val bufferLoadPercent: Float = 0f,
+    val currentSongSample: Long = 0L,
+    val currentSongBar: Int = 0,
+    val currentSongSectionIndex: Int = -1,
 )

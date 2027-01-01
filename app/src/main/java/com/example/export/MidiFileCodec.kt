@@ -1,5 +1,6 @@
 package com.example.export
 
+import com.example.arranger.effectiveArrangement
 import com.example.instruments.BassStep
 import com.example.instruments.SynthStep
 import com.example.music.MusicTheory
@@ -169,6 +170,167 @@ object MidiFileCodec {
         }
         // Evite unused warning
         @Suppress("UNUSED_VARIABLE") val unused = ticksPerStep
+        return out.toByteArray()
+    }
+
+    /**
+     * Exporte l'arrangement complet au format Standard MIDI File Format 1 :
+     * - Piste 0 : Meta (Tempo, Signature rythmique et Marqueurs de sections)
+     * - Piste 1 : Batterie (canal 10 GM) sur toute la longueur du morceau
+     * - Piste 2 : Basse (canal 1) — MidiBlocks + pattern basse actif selon sections
+     * - Piste 3 : Synthé (canal 2) — MidiBlocks + pattern synthé actif selon sections
+     */
+    fun encodeArrangement(project: ProjectState): ByteArray {
+        val snap = com.example.arranger.ArrangerRuntimeSnapshot.compile(project)
+        val arrangement = project.effectiveArrangement()
+        val spb = snap.stepsPerBeat.coerceAtLeast(1)
+        val stepTicks = (PPQ / spb).toLong().coerceAtLeast(30L)
+        val totalBars = snap.totalBars.coerceAtLeast(1)
+        val stepsPerBar = snap.stepsPerBar.coerceAtLeast(1)
+        val totalSongTicks = totalBars.toLong() * stepsPerBar.toLong() * stepTicks
+
+        val metaEvents = mutableListOf<MidiEvt>()
+        val usPerQuarter = (60_000_000L / project.bpm.coerceIn(MIN_BPM, MAX_BPM))
+        metaEvents.add(
+            MidiEvt(
+                0L,
+                byteArrayOf(
+                    0xFF.toByte(), 0x51.toByte(), 0x03.toByte(),
+                    ((usPerQuarter shr 16) and 0xFF).toByte(),
+                    ((usPerQuarter shr 8) and 0xFF).toByte(),
+                    (usPerQuarter and 0xFF).toByte(),
+                ),
+            ),
+        )
+        val denomPow = when (snap.timeSignature.denominator) {
+            2 -> 1
+            8 -> 3
+            16 -> 4
+            else -> 2
+        }
+        metaEvents.add(
+            MidiEvt(
+                0L,
+                byteArrayOf(
+                    0xFF.toByte(), 0x58.toByte(), 0x04.toByte(),
+                    snap.timeSignature.safeNumerator.coerceIn(1, 16).toByte(),
+                    denomPow.toByte(),
+                    24.toByte(),
+                    8.toByte(),
+                ),
+            ),
+        )
+        // Marqueurs MIDI de sections (Meta Event 0xFF 0x06)
+        arrangement.sections.sortedBy { it.startBar }.forEach { sec ->
+            val secTick = sec.startBar.toLong() * stepsPerBar.toLong() * stepTicks
+            val txt = sec.name.toByteArray(Charsets.UTF_8)
+            val markerOut = ByteArrayOutputStream()
+            markerOut.write(0xFF)
+            markerOut.write(0x06)
+            writeVarLen(markerOut, txt.size.toLong())
+            markerOut.write(txt)
+            metaEvents.add(MidiEvt(secTick, markerOut.toByteArray()))
+        }
+
+        val drumEvents = mutableListOf<MidiEvt>()
+        val bassEvents = mutableListOf<MidiEvt>()
+        val synthEvents = mutableListOf<MidiEvt>()
+        val sp = project.synthParams
+
+        for (bar in 0 until totalBars) {
+            val barStartStep = bar * stepsPerBar
+            val muteDrums = snap.barMuteDrums.getOrElse(bar) { false }
+            val muteBass = snap.barMuteBass.getOrElse(bar) { false }
+            val muteSynth = snap.barMuteSynth.getOrElse(bar) { false }
+            val patIdx = snap.barPatternIndex.getOrElse(bar) { -1 }
+            val patOffset = snap.barPatternStepOffset.getOrElse(bar) { 0 }
+            val hasBassMidi = snap.barHasBassMidiBlock.getOrElse(bar) { false }
+            val hasSynthMidi = snap.barHasSynthMidiBlock.getOrElse(bar) { false }
+
+            for (stepInBar in 0 until stepsPerBar) {
+                val absStep = barStartStep + stepInBar
+                val startTick = absStep.toLong() * stepTicks
+
+                if (!muteDrums && patIdx in snap.patterns.indices) {
+                    val cp = snap.patterns[patIdx]
+                    for (padIdx in 0 until minOf(16, GM_DRUM_MAP.size)) {
+                        val trkLen = cp.trackLengths[padIdx]
+                        val trkStep = (patOffset + stepInBar) % trkLen.coerceAtLeast(1)
+                        val idx = padIdx * MAX_STEPS + trkStep
+                        if (cp.active[idx]) {
+                            val vel = (cp.velocity[idx] * 127f).roundToInt().coerceIn(1, 127)
+                            val gmNote = GM_DRUM_MAP[padIdx]
+                            val endTick = startTick + (stepTicks * 0.45).toLong().coerceAtLeast(10L)
+                            drumEvents.add(MidiEvt(startTick, byteArrayOf(0x99.toByte(), gmNote.toByte(), vel.toByte())))
+                            drumEvents.add(MidiEvt(endTick, byteArrayOf(0x89.toByte(), gmNote.toByte(), 0)))
+                        }
+                    }
+                }
+
+                if (!muteBass && !hasBassMidi) {
+                    val bs = project.bassPattern.stepAt(absStep % project.bassPattern.safeLength)
+                    if (bs.active) {
+                        val note = bs.midiNote.coerceIn(0, 127)
+                        val dur = (bs.gateSteps * stepTicks).toLong().coerceAtLeast(15L)
+                        val endTick = (startTick + dur).coerceAtMost(totalSongTicks + PPQ)
+                        val vel = (bs.velocity * 127f).roundToInt().coerceIn(1, 127)
+                        bassEvents.add(MidiEvt(startTick, byteArrayOf(0x90.toByte(), note.toByte(), vel.toByte())))
+                        bassEvents.add(MidiEvt(endTick, byteArrayOf(0x80.toByte(), note.toByte(), 0)))
+                    }
+                }
+
+                if (!muteSynth && !hasSynthMidi) {
+                    val st = project.synthPattern.stepAt(absStep % project.synthPattern.safeLength)
+                    if (st.active) {
+                        val dur = (st.gateSteps * stepTicks).toLong().coerceAtLeast(20L)
+                        val endTick = (startTick + dur).coerceAtMost(totalSongTicks + PPQ)
+                        val vel = (st.velocity * 127f).roundToInt().coerceIn(1, 127)
+                        val notes = if (st.isChord) {
+                            MusicTheory.buildChord(sp.rootNote, sp.scale, 3, st.chordDegree, false).map { it.first }
+                        } else {
+                            listOf(MusicTheory.scaleDegreeToMidiCents(sp.rootNote, sp.scale, 4, st.chordDegree).first)
+                        }
+                        notes.forEach { n ->
+                            val safe = n.coerceIn(0, 127)
+                            synthEvents.add(MidiEvt(startTick, byteArrayOf(0x91.toByte(), safe.toByte(), vel.toByte())))
+                            synthEvents.add(MidiEvt(endTick, byteArrayOf(0x81.toByte(), safe.toByte(), 0)))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Notes des MidiBlocks importés/placés dans l'arrangement
+        for (mi in snap.midiTriggerStep.indices) {
+            val step = snap.midiTriggerStep[mi]
+            val startTick = step.toLong() * stepTicks
+            val dur = (snap.midiTriggerDurSteps[mi] * stepTicks).toLong().coerceAtLeast(20L)
+            val endTick = (startTick + dur).coerceAtMost(totalSongTicks + PPQ)
+            val note = snap.midiTriggerPitch[mi].coerceIn(0, 127)
+            val vel = (snap.midiTriggerVel[mi] * 127f).roundToInt().coerceIn(1, 127)
+            if (snap.midiTriggerIsBass[mi]) {
+                bassEvents.add(MidiEvt(startTick, byteArrayOf(0x90.toByte(), note.toByte(), vel.toByte())))
+                bassEvents.add(MidiEvt(endTick, byteArrayOf(0x80.toByte(), note.toByte(), 0)))
+            } else {
+                synthEvents.add(MidiEvt(startTick, byteArrayOf(0x91.toByte(), note.toByte(), vel.toByte())))
+                synthEvents.add(MidiEvt(endTick, byteArrayOf(0x81.toByte(), note.toByte(), 0)))
+            }
+        }
+
+        val tracks = listOf(metaEvents, drumEvents, bassEvents, synthEvents)
+        val out = ByteArrayOutputStream()
+        out.write("MThd".toByteArray(Charsets.US_ASCII))
+        out.write(int32Bytes(6))
+        out.write(int16Bytes(1))
+        out.write(int16Bytes(tracks.size))
+        out.write(int16Bytes(PPQ))
+
+        tracks.forEach { evts ->
+            val trackBytes = encodeTrack(evts)
+            out.write("MTrk".toByteArray(Charsets.US_ASCII))
+            out.write(int32Bytes(trackBytes.size))
+            out.write(trackBytes)
+        }
         return out.toByteArray()
     }
 

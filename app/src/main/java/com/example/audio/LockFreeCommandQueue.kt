@@ -28,6 +28,9 @@ class LockFreeCommandQueue(capacity: Int = 512) {
         RESET_UNDERRUNS,
         PREVIEW_SAMPLE,
         SET_TEST_SINE,
+        SET_SONG_MODE,
+        SEEK_SONG_SAMPLE,
+        SET_SONG_LOOP,
     }
 
     class Command {

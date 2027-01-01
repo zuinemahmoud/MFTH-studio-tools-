@@ -50,6 +50,7 @@ data class StudioBundle(
     val liveScenes: List<com.example.live.LiveScene> = com.example.live.defaultLiveScenes(),
     val padSampleIds: Map<Int, String> = emptyMap(),
     val songSectionMutes: List<SongSectionMuteState> = emptyList(),
+    val arrangement: com.example.arranger.ArrangementState? = null,
 )
 
 /**
@@ -165,6 +166,10 @@ object StudioStateCodec {
             }
         }
         root.put("songMutes", songMutesArr)
+        root.put("schemaVersion", com.example.arranger.ARRANGER_SCHEMA_VERSION)
+        project.arrangement?.let { arr ->
+            root.put("arrangement", com.example.arranger.ArrangerCodec.encode(arr))
+        }
 
         return root.toString()
     }
@@ -292,7 +297,9 @@ object StudioStateCodec {
                 }
             }.orEmpty()
 
-            StudioBundle(bassParams, bassPattern, synthParams, synthPattern, mixer, fxRack, macros, autos, scenes, padSamples, songMutes)
+            val arrangement = com.example.arranger.ArrangerCodec.decode(root.optJSONObject("arrangement"))
+
+            StudioBundle(bassParams, bassPattern, synthParams, synthPattern, mixer, fxRack, macros, autos, scenes, padSamples, songMutes, arrangement)
         } catch (err: Exception) {
             AppErrorLog.warn("StudioStateCodec", "État studio corrompu ou illisible, repli par défaut", err.message.orEmpty())
             StudioBundle()

@@ -178,6 +178,7 @@ class RoomProjectRepository(
             macros = studioBundle.macros,
             automationPoints = studioBundle.automationPoints,
             liveScenes = studioBundle.liveScenes,
+            arrangement = studioBundle.arrangement,
             updatedAtMs = proj.updatedAtMs,
         )
     }

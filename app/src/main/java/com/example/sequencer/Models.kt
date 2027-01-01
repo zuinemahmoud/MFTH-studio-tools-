@@ -230,6 +230,8 @@ data class ProjectState(
     val automationPoints: List<com.example.fx.AutomationPoint> = emptyList(),
     // Phase 6 : Scènes Live
     val liveScenes: List<com.example.live.LiveScene> = com.example.live.defaultLiveScenes(),
+    // Module Arrangeur v2 (null = migration automatique non destructive depuis songChain)
+    val arrangement: com.example.arranger.ArrangementState? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
     val activePattern: PatternData?

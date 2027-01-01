@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -50,6 +51,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Switch
+import com.example.export.ArrangerExportStem
 import com.example.export.ExportScope
 import com.example.export.ExportStem
 import com.example.export.WavBitDepth
@@ -80,6 +83,10 @@ fun ExportMidiScreen(
     onExportPortableProfile: (Uri) -> Unit = {},
     onImportPortableProfile: (Uri) -> Unit = {},
     onExportStemsZip: (Uri, WavBitDepth, ExportScope, Int) -> Unit = { _, _, _, _ -> },
+    onExportArrangerAudio: (Uri, String, ArrangerExportStem, WavBitDepth, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onExportArrangerStemsZip: (Uri, WavBitDepth, Boolean) -> Unit = { _, _, _ -> },
+    onExportArrangerMidi: (Uri) -> Unit = {},
+    onOpenMasterMixer: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = PulseForgeTheme.tokens
@@ -133,6 +140,25 @@ fun ExportMidiScreen(
         if (uri != null) onImportPortableProfile(uri)
     }
 
+    var arrFormat by remember { mutableStateOf("wav") }
+    var arrStem by remember { mutableStateOf(ArrangerExportStem.MASTER) }
+    var arrExactDur by remember { mutableStateOf(true) }
+    val arrWavLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
+        if (uri != null) onExportArrangerAudio(uri, "wav", arrStem, bitDepth, arrExactDur)
+    }
+    val arrFlacLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/flac")) { uri ->
+        if (uri != null) onExportArrangerAudio(uri, "flac", arrStem, bitDepth, arrExactDur)
+    }
+    val arrAacLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4")) { uri ->
+        if (uri != null) onExportArrangerAudio(uri, "aac", arrStem, bitDepth, arrExactDur)
+    }
+    val arrStemsZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) onExportArrangerStemsZip(uri, bitDepth, arrExactDur)
+    }
+    val arrMidiLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/midi")) { uri ->
+        if (uri != null) onExportArrangerMidi(uri)
+    }
+
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier
@@ -175,6 +201,97 @@ fun ExportMidiScreen(
                             color = tokens.accentSuccess,
                         )
                     }
+                }
+            }
+        }
+
+        // 0. Export Arrangeur Complet (LOT 5 : WAV exact / FLAC / AAC / 6 pistes / MIDI complet)
+        Surface(
+            color = tokens.surfaceElevated,
+            shape = RoundedCornerShape(tokens.cardCornerRadius),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, tokens.accentSuccess.copy(alpha = 0.65f), RoundedCornerShape(tokens.cardCornerRadius))
+                .testTag("export_arranger_card"),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.AudioFile, contentDescription = null, tint = tokens.accentSuccess)
+                    Column {
+                        Text("Export Arrangeur Complet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Même moteur & automations que la lecture · WAV, FLAC sans perte, AAC (.m4a) et pistes séparées",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textMuted,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf("wav" to "WAV", "flac" to "FLAC", "aac" to "AAC (.m4a)").forEach { (id, lbl) ->
+                        FilterChip(
+                            selected = arrFormat == id,
+                            onClick = { arrFormat = id },
+                            label = { Text(lbl) },
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    ArrangerExportStem.entries.forEach { s ->
+                        FilterChip(
+                            selected = arrStem == s,
+                            onClick = { arrStem = s },
+                            label = { Text(s.label) },
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Durée exacte de l'arrangement (sans queue)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(checked = arrExactDur, onCheckedChange = { arrExactDur = it })
+                }
+                Button(
+                    onClick = {
+                        val suffix = arrStem.id
+                        when (arrFormat) {
+                            "flac" -> arrFlacLauncher.launch("${safeFileBase}_$suffix.flac")
+                            "aac" -> arrAacLauncher.launch("${safeFileBase}_$suffix.m4a")
+                            else -> arrWavLauncher.launch("${safeFileBase}_$suffix.wav")
+                        }
+                    },
+                    enabled = !isExporting,
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accentSuccess, contentColor = tokens.background),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("export_arranger_audio_button"),
+                ) {
+                    Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Exporter morceau (${arrFormat.uppercase()} · ${arrStem.label})")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { arrStemsZipLauncher.launch("${safeFileBase}_pistes.zip") },
+                        enabled = !isExporting,
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) {
+                        Text("ZIP 6 pistes", maxLines = 1, color = tokens.accentSuccess)
+                    }
+                    OutlinedButton(
+                        onClick = { arrMidiLauncher.launch("${safeFileBase}_arrangement.mid") },
+                        enabled = !isExporting,
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) {
+                        Text("MIDI complet", maxLines = 1, color = tokens.accentSecondary)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onOpenMasterMixer,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("export_to_master_fx_button"),
+                ) {
+                    Icon(Icons.Filled.Tune, contentDescription = null, tint = tokens.accentPrimary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Ouvrir Mixeur & Chaîne Master FX", color = tokens.accentPrimary)
                 }
             }
         }
